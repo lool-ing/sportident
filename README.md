@@ -58,6 +58,13 @@ does not beep and the data stays on the card, which is read again when it
 goes back in. A card taken out before `confirm` gets no ACK. Not yet
 checked on a real station.
 
+A SIAC reports the battery voltage stored at its last measurement.
+`new SiMainStation(transport, { measureSiacBattery: true })` (or
+`lool-readout --measure-siac-battery`) has each SIAC measure first, as
+SPORTident Config+ can: it writes to the card, waits 100 ms and then reads
+the voltage. If the card does not answer the measurement, the stored value
+is reported. Off by default and not yet tested on hardware.
+
 Other entry points, all exported from the package root:
 
 - `AutosendListener` emits a `punch` for each autosend record on a
