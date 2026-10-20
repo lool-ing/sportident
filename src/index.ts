@@ -20,6 +20,7 @@ export { SiMainStation } from './SiStation/SiMainStation.ts';
 export type {
   ConnectionState,
   ISiMainStation,
+  SiMainStationEvents,
   UnsupportedCard,
 } from './SiStation/ISiMainStation.ts';
 

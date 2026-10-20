@@ -13,6 +13,9 @@
 //     'cardInserted', awaits card.read() (which calls back into sendMessage for
 //     GET_SI5 / GET_SI8 — WAKEUP prepended by the multiplexer automatically),
 //     emits 'cardRead'. SI_REM emits 'cardRemoved'.
+//   - Opt-in confirmReads: the ACK (the station's beep) waits for the
+//     cardRead listener to call confirm, so an app can store the read first.
+//   - Listeners are typed by SiMainStationEvents.
 //   - Frame errors propagate through the multiplexer's 'frameError' event with
 //     the typed FrameError payload unchanged.
 //   - Dropped: TRANS_REC autosend listener (Phase 4), CoupledSiStation, the
@@ -24,7 +27,7 @@ import { proto } from '../constants.ts';
 import type { FrameError, SiMessage } from '../siProtocol.ts';
 import { arr2cardNumber } from '../siProtocol.ts';
 import { BaseSiCard } from '../SiCard/BaseSiCard.ts';
-import { EventEmitter } from '../utils/events.ts';
+import { EventEmitter, type TypedEventEmitter } from '../utils/events.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import {
   BaseSiStation,
@@ -35,7 +38,7 @@ import {
 } from './BaseSiStation.ts';
 import { SiTargetMultiplexer } from './SiTargetMultiplexer.ts';
 import { NakError, SendTimeoutError } from '../transport/errors.ts';
-import type { ConnectionState, ISiMainStation } from './ISiMainStation.ts';
+import type { ConnectionState, ISiMainStation, SiMainStationEvents } from './ISiMainStation.ts';
 
 // Side-effect imports: trigger registry population on BaseSiCard so
 // detectFromMessage can dispatch SI5_DET / SI8_DET frames.
@@ -66,12 +69,18 @@ class StaleReplyError extends Error {
 }
 const NAK_RETRY_MS = 500;
 
-export class SiMainStation extends EventEmitter implements ISiMainStation {
+export class SiMainStation
+  extends (EventEmitter as new () => TypedEventEmitter<SiMainStationEvents> & EventEmitter)
+  implements ISiMainStation
+{
   private multiplexer: SiTargetMultiplexer;
   private station: BaseSiStation;
   private isClosed = false;
   /** The card whose read is in flight, if any. */
   private readingCard: BaseSiCard | undefined;
+  /** The card read but not yet ACKed (with confirmReads: until confirm). A
+   * new session (readCards) drops it: its confirm then sends nothing. */
+  private unackedCard: BaseSiCard | undefined;
   /** One successful read per insertion within the same connected session;
    * after a process restart or reconnect (readCards) the card may be read
    * again. So a new detect of the card last read and ACKed only gets an ACK,
@@ -81,8 +90,11 @@ export class SiMainStation extends EventEmitter implements ISiMainStation {
   /** Ends the wait before a NAK retry at once (the card left). */
   private cancelNakWait: (() => void) | undefined;
 
-  constructor(transport: ISerialTransport) {
+  private readonly confirmReads: boolean;
+
+  constructor(transport: ISerialTransport, opts: { confirmReads?: boolean } = {}) {
     super();
+    this.confirmReads = opts.confirmReads ?? false;
     this.multiplexer = new SiTargetMultiplexer(transport);
     this.station = new BaseSiStation({
       sendMessage: (msg, expected, timeout) => this.multiplexer.sendMessage(msg, expected, timeout),
@@ -129,6 +141,7 @@ export class SiMainStation extends EventEmitter implements ISiMainStation {
    */
   async readCards(): Promise<void> {
     this.ackedCardNumber = undefined;
+    this.unackedCard = undefined;
     this._emitState('opening');
     try {
       // Step 1: SET_MS(0x4D) — Master mode handshake.
@@ -196,6 +209,7 @@ export class SiMainStation extends EventEmitter implements ISiMainStation {
     // SI_REM: card removed.
     if (message.command === proto.cmd.SI_REM) {
       this.ackedCardNumber = undefined;
+      this.unackedCard = undefined;
       this._abortRead();
       // params layout matches SI5_DET / SI8_DET — bytes 3..5 carry the card number.
       const card = BaseSiCard.detectFromMessage({
@@ -232,9 +246,17 @@ export class SiMainStation extends EventEmitter implements ISiMainStation {
           .catch((err: Error) => this.emit('error', err));
         return;
       }
-      // Restarting would only lose the replies already on their way.
-      if (card && card.cardNumber === this.readingCard?.cardNumber) return;
+      // Restarting would only lose the replies already on their way, or a
+      // read already reported.
+      if (
+        card &&
+        (card.cardNumber === this.readingCard?.cardNumber ||
+          card.cardNumber === this.unackedCard?.cardNumber)
+      ) {
+        return;
+      }
       this.ackedCardNumber = undefined;
+      this.unackedCard = undefined;
       this._abortRead();
       if (!card) {
         this._emitUnsupported(message);
@@ -255,24 +277,41 @@ export class SiMainStation extends EventEmitter implements ISiMainStation {
       // a timeout on it. We emit cardRead AFTER the ACK send promise
       // resolves so subscribers see the events in causal order
       // (cardInserted -> [card data on wire] -> [ACK on wire] -> cardRead).
+      // With confirmReads, cardRead comes first and the ACK waits for confirm.
+      // Once read, the card is unacked until the ACK is out: SI_REM or another
+      // card drops it without failing other commands, as no card I/O is left.
+      const ack = async (): Promise<void> => {
+        // All pages came before the card left: report it, but no ACK, since
+        // the station may already hold the next card.
+        if (this.unackedCard !== card) return;
+        // Checked again when the ACK's turn comes: it may wait behind a
+        // draining write while the card leaves and the next one comes in.
+        const sent = await this.multiplexer.sendBareAck(() => this.unackedCard === card);
+        if (!sent || this.unackedCard !== card) return;
+        this.unackedCard = undefined;
+        this.ackedCardNumber = card.cardNumber;
+      };
+      let confirmed: Promise<void> | undefined;
+      // A failed write may be tried again: the read is already reported. In
+      // the default mode it is not, so the catch below drops the lock and the
+      // next detect reads the card again.
+      const confirm = (): Promise<void> =>
+        (confirmed ??= ack().catch((err: Error) => {
+          confirmed = undefined;
+          throw err;
+        }));
       card
         .read()
-        .then(async () => {
-          // All pages came before the card left: report it, but no ACK, since
-          // the station may already hold the next card.
+        .then(() => {
           if (this.readingCard !== card) return;
-          // Still reading until the ACK is out: a failed write leaves no lock,
-          // so the next detect reads the card again.
-          // Checked again when the ACK's turn comes: it may wait behind a
-          // draining write while the card leaves and the next one comes in.
-          const sent = await this.multiplexer.sendBareAck(() => this.readingCard === card);
-          if (!sent || this.readingCard !== card) return;
           this.readingCard = undefined;
-          this.ackedCardNumber = card.cardNumber;
+          this.unackedCard = card;
         })
-        .then(() => this.emit('cardRead', card))
+        .then(() => (this.confirmReads ? undefined : confirm()))
+        .then(() => this.emit('cardRead', card, confirm))
         .catch((err: Error) => {
           if (this.readingCard === card) this.readingCard = undefined;
+          if (this.unackedCard === card) this.unackedCard = undefined;
           // Forward as a frameError so subscribers see the failure.
           const fe: FrameError = {
             error_code: 'crc_mismatch',

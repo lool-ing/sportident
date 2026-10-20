@@ -828,3 +828,169 @@ void BaseSiCard;
 void CRC16;
 // Reference si10ManyFixture so the import line is intentional for future multi-page tests.
 void si10ManyFixture;
+
+describe('SiMainStation: confirmReads', () => {
+  const card = si5Fixture.cardData.cardNumber as number;
+  const isAck = (c: number[]) => c.length === 1 && c[0] === proto.ACK;
+  const isGet = (c: number[]) => c[0] === proto.WAKEUP && c[2] === proto.cmd.GET_SI5;
+  const removed = (n: number) => {
+    const p = buildSi5DetFrame(n);
+    return renderFrame(proto.cmd.SI_REM, p.slice(3, 9));
+  };
+  const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
+
+  const setUp = async (opts: { confirmReads?: boolean }) => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake);
+    const station = new SiMainStation(fake, opts);
+    await fake.open();
+    await station.readCards();
+    fake.addRule(isGet, () => renderGetSi5Response(si5Fixture.storageData as number[]));
+    const confirms: (() => Promise<void>)[] = [];
+    station.on('cardRead', (_c: BaseSiCard, confirm: () => Promise<void>) =>
+      confirms.push(confirm)
+    );
+    const from = fake.recordedSends.length;
+    const sends = () => fake.recordedSends.slice(from);
+    return { fake, station, confirms, sends };
+  };
+
+  test('no ACK until confirm; one ACK however often it is called; then a re-detect is only ACKed', async () => {
+    const { fake, station, confirms, sends } = await setUp({ confirmReads: true });
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 1);
+    assert.ok(!sends().some(isAck), 'no ACK before confirm');
+    await Promise.all([confirms[0]!(), confirms[0]!()]);
+    assert.strictEqual(sends().filter(isAck).length, 1);
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(sends().filter(isGet).length, 1, 'not read again');
+    assert.strictEqual(sends().filter(isAck).length, 2);
+    await station.close();
+  });
+
+  test('card out before confirm: no ACK, and the card is read again when it goes back in', async () => {
+    const { fake, station, confirms, sends } = await setUp({ confirmReads: true });
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    fake.inject(removed(card));
+    await wait();
+    await confirms[0]!();
+    assert.ok(!sends().some(isAck));
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 2);
+    assert.strictEqual(sends().filter(isGet).length, 2);
+    await station.close();
+  });
+
+  test('without confirmReads the ACK is already sent; confirm adds nothing', async () => {
+    const { fake, station, confirms, sends } = await setUp({});
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(sends().filter(isAck).length, 1);
+    await confirms[0]!();
+    assert.strictEqual(sends().filter(isAck).length, 1);
+    await station.close();
+  });
+
+  /** The next ACK write fails once. */
+  const failNextAck = (fake: FakeSerialTransport): void => {
+    const send = fake.send.bind(fake);
+    let fail = true;
+    fake.send = (bytes) => {
+      if (fail && isAck(bytes)) {
+        fail = false;
+        return Promise.reject(new Error('write failed'));
+      }
+      return send(bytes);
+    };
+  };
+
+  test('a re-detect while the confirm is pending is ignored', async () => {
+    const { fake, station, confirms, sends } = await setUp({ confirmReads: true });
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 1);
+    assert.strictEqual(sends().filter(isGet).length, 1);
+    await confirms[0]!();
+    assert.strictEqual(sends().filter(isAck).length, 1);
+    await station.close();
+  });
+
+  test('a card out while its confirm is pending fails no other command', async () => {
+    const { fake, station } = await setUp({ confirmReads: true });
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    const reply = station.sendMessage({
+      command: proto.cmd.GET_SYS_VAL,
+      parameters: [0x00, 0x80],
+    });
+    // Comes in before the reply.
+    fake.inject(removed(card));
+    const frames = await reply;
+    assert.strictEqual(frames[0]![0], proto.cmd.GET_SYS_VAL);
+    await station.close();
+  });
+
+  test('readCards drops a pending confirm: the card is read again, the old confirm sends nothing', async () => {
+    const { fake, station, confirms, sends } = await setUp({ confirmReads: true });
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    await station.readCards();
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 2, 'read again in the new session');
+    await confirms[0]!();
+    assert.ok(!sends().some(isAck), 'no ACK from the old session');
+    await confirms[1]!();
+    assert.strictEqual(sends().filter(isAck).length, 1);
+    await station.close();
+  });
+
+  test('a failed ACK: the card is not reported again, and confirm can try again', async () => {
+    const { fake, station, confirms, sends } = await setUp({ confirmReads: true });
+    failNextAck(fake);
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    await assert.rejects(confirms[0]!(), /write failed/);
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 1, 'reported once');
+    assert.strictEqual(sends().filter(isGet).length, 1, 'not read again');
+    await confirms[0]!();
+    assert.strictEqual(sends().filter(isAck).length, 1, 'the ACK on the second try');
+    await station.close();
+  });
+
+  test('cardRead listeners get the confirm type (checked by tsc)', async () => {
+    const { station } = await setUp({ confirmReads: true });
+    station.on('cardRead', (_card, confirm) => {
+      const done: Promise<void> = confirm();
+      void done;
+      // @ts-expect-error confirm takes no argument
+      void confirm('ok');
+    });
+    await station.close();
+  });
+
+  test('without confirmReads a failed ACK reports nothing, and a re-detect reads again', async () => {
+    const { fake, station, confirms, sends } = await setUp({});
+    const errors: Error[] = [];
+    station.on('error', (err: Error) => errors.push(err));
+    failNextAck(fake);
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 0);
+    assert.match(errors[0]!.message, /write failed/);
+    fake.inject(buildSi5DetFrame(card));
+    await wait();
+    assert.strictEqual(confirms.length, 1);
+    assert.strictEqual(sends().filter(isGet).length, 2);
+    assert.strictEqual(sends().filter(isAck).length, 1);
+    await station.close();
+  });
+});
