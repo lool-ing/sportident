@@ -256,7 +256,7 @@ export abstract class ModernSiCard extends BaseSiCard {
   public uid?: number;
   protected block1Read = false;
   /** Measure the battery before block 3 is read (SiMainStation's
-   * measureSiacBattery). Only cards that read block 3 (SIAC) measure. */
+   * measureSiacBattery sets it on SIAC only). */
   measureBattery = false;
 
   constructor(cardNumber: number) {

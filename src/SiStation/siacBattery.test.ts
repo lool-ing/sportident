@@ -12,6 +12,7 @@ import { render } from '../siProtocol.ts';
 import { proto } from '../constants.ts';
 import type { BaseSiCard } from '../SiCard/BaseSiCard.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
+import { SiCard10 } from '../SiCard/types/SiCard10.ts';
 import { SiMainStation } from './SiMainStation.ts';
 
 import { fixture as siac } from '../../tests/fixtures/upstream/siac-typical.ts';
@@ -145,6 +146,17 @@ describe('SiMainStation: SIAC battery measurement', () => {
     const r = await run('reply', { measureSiacBattery: true }, 400, card, SI10);
     assert.deepEqual(r.log.slice(0, 2), ['GET p0', 'GET p3']);
     assert.ok(!r.log.some((l) => l.startsWith('SET')));
+  });
+
+  test('a card that is not a SIAC is not written to, even if it reads block 3', async () => {
+    SiCard10.readsBlock3 = true;
+    try {
+      const r = await run('reply', { measureSiacBattery: true }, 400, SI10);
+      assert.deepEqual(r.log.slice(0, 2), ['GET p0', 'GET p3']);
+      assert.ok(!r.log.some((l) => l.startsWith('SET')));
+    } finally {
+      SiCard10.readsBlock3 = false;
+    }
   });
 
   test('card pulled after the measurement: nothing more is sent, no ACK', async () => {

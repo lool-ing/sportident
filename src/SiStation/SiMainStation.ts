@@ -27,7 +27,7 @@ import { proto } from '../constants.ts';
 import type { FrameError, SiMessage } from '../siProtocol.ts';
 import { arr2cardNumber } from '../siProtocol.ts';
 import { BaseSiCard } from '../SiCard/BaseSiCard.ts';
-import { ModernSiCard } from '../SiCard/types/ModernSiCard.ts';
+import { SIAC } from '../SiCard/types/SIAC.ts';
 import { EventEmitter, type TypedEventEmitter } from '../utils/events.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import {
@@ -275,7 +275,7 @@ export class SiMainStation
       card.mainStation = {
         sendMessage: (msg, expected, timeout) => this._sendForCard(card, msg, expected, timeout),
       };
-      if (this.measureSiacBattery && card instanceof ModernSiCard) card.measureBattery = true;
+      if (this.measureSiacBattery && card instanceof SIAC) card.measureBattery = true;
       this.emit('cardInserted', card);
       this.readingCard = card;
       // Drive the typeSpecificRead chain; emit cardRead on success.
