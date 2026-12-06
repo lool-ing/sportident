@@ -19,9 +19,11 @@ import { fixture as siac } from '../../tests/fixtures/upstream/siac-typical.ts';
 const frame = (command: number, parameters: number[]): number[] => render({ command, parameters });
 const card = siac.cardData.cardNumber as number;
 const id = [(card >> 16) & 0xff, (card >> 8) & 0xff, card & 0xff];
-const det = frame(proto.cmd.SI8_DET, [0, 0, 0x0f, ...id]);
+const detect = (n: number) =>
+  frame(proto.cmd.SI8_DET, [0, 0, 0x0f, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]);
 const rem = frame(proto.cmd.SI_REM, [0, 0, 0x0f, ...id]);
 const BATTERY = 0x1c7;
+const SI10 = 7_000_123;
 
 type Measure = 'reply' | 'nak' | 'silent' | 'pull';
 
@@ -36,10 +38,11 @@ class FakeStation extends EventEmitter implements ISerialTransport {
   ];
   private onStation = true;
   private readonly measure: Measure;
-  constructor(measure: Measure) {
+  constructor(measure: Measure, inBlock0: number) {
     super();
     this.measure = measure;
     this.image[BATTERY] = 10;
+    this.image.splice(0x19, 3, (inBlock0 >> 16) & 0xff, (inBlock0 >> 8) & 0xff, inBlock0 & 0xff);
   }
   open(): Promise<void> {
     return Promise.resolve();
@@ -80,14 +83,20 @@ class FakeStation extends EventEmitter implements ISerialTransport {
   }
 }
 
-const run = async (measure: Measure, opts: { measureSiacBattery?: boolean }, waitMs = 400) => {
-  const fake = new FakeStation(measure);
+const run = async (
+  measure: Measure,
+  opts: { measureSiacBattery?: boolean },
+  waitMs = 400,
+  detected = card,
+  inBlock0 = detected
+) => {
+  const fake = new FakeStation(measure, inBlock0);
   const station = new SiMainStation(fake, opts);
   const read: BaseSiCard[] = [];
   const errors: string[] = [];
   station.on('cardRead', (c: BaseSiCard) => read.push(c));
   station.on('error', (e: Error) => errors.push(e.message));
-  fake.inject(det);
+  fake.inject(detect(detected));
   await new Promise((r) => setTimeout(r, waitMs));
   await station.close();
   return { read, errors, log: fake.log, at: fake.at };
@@ -130,6 +139,12 @@ describe('SiMainStation: SIAC battery measurement', () => {
     );
     assert.equal(r.read.length, 1);
     assert.equal(r.log.at(-1), 'ACK');
+  });
+
+  test('another card answers block 0: no write to it', async () => {
+    const r = await run('reply', { measureSiacBattery: true }, 400, card, SI10);
+    assert.deepEqual(r.log.slice(0, 2), ['GET p0', 'GET p3']);
+    assert.ok(!r.log.some((l) => l.startsWith('SET')));
   });
 
   test('card pulled after the measurement: nothing more is sent, no ACK', async () => {
