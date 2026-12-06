@@ -351,7 +351,7 @@ const setup = async (opts: { confirmReads?: boolean } = {}) => {
     link.notify(READER_BT_UUID.cardState, cardState(card, inserted));
   const data = (bytes: Uint8Array) => link.notify(READER_BT_UUID.cardData, bytes);
   const flush = () => new Promise((r) => setImmediate(r));
-  return { link, events, confirms, readouts, state, data, flush };
+  return { reader, link, events, confirms, readouts, state, data, flush };
 };
 
 describe('ReaderBt client', () => {
@@ -485,6 +485,24 @@ describe('ReaderBt client', () => {
     );
   });
 
+  test('confirmReads: a confirm waiting behind another write plays nothing if its card goes out first', async () => {
+    const { reader, link, confirms, state, data, flush } = await setup({ confirmReads: true });
+    state(1111111, true);
+    data(readout(1111111));
+    await flush();
+    const held = link.holdNextWrite();
+    const error = reader.feedback('error');
+    await flush();
+    const confirmed = confirms[0]!();
+    state(1111111, false);
+    held.resolve();
+    await Promise.all([error, confirmed]);
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, [...encodeMessage(READER_BT_MSG.feedback, [2])]]
+    );
+  });
+
   test('confirmReads: a confirm after a dropped connection plays nothing', async () => {
     const { link, confirms, state, data } = await setup({ confirmReads: true });
     state(1111111, true);
@@ -504,6 +522,7 @@ describe('ReaderBt client', () => {
     await flush();
     const write = link.holdNextWrite();
     const first = confirms[0]!();
+    await flush();
     const second = confirms[0]!();
     write.reject(new Error('GATT write failed'));
     await assert.rejects(first, /GATT write failed/);
@@ -560,6 +579,7 @@ describe('ReaderBt client', () => {
     state(1111111, true);
     state(1111111, false);
     state(1111111, true);
+    await flush();
     first.reject(new Error('GATT write failed'));
     await flush();
     data(readout(1111111));
