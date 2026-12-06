@@ -190,6 +190,28 @@ describe('Reader BT readout', () => {
     ]);
   });
 
+  test('a reserve record with a fraction has no code in the race result; the readout keeps it', () => {
+    const r = decodeReadout(
+      readout(8123456, [
+        [4, 1, 2 * 86_400_000 + 36_929_500],
+        [6, 2, 2 * 86_400_000 + 49_509_250],
+      ])
+    );
+    const rr = toRaceResult(r);
+    assert.deepEqual(
+      [rr.startFirstTime, rr.startFirstSubsec256, rr.startFirstCode],
+      [36929, 128, undefined]
+    );
+    assert.deepEqual(
+      [rr.finishFirstTime, rr.finishFirstSubsec256, rr.finishFirstCode],
+      [49509, 64, undefined]
+    );
+    assert.deepEqual(
+      r.punches.map((p) => p.code),
+      [1, 2]
+    );
+  });
+
   test('a week time of Tuesday 03:04:05 is Tuesday at 03:04:05 AM', () => {
     const rr = toRaceResult(
       decodeReadout(readout(1234567, [[7, 31, 2 * 86_400_000 + 11_045_000]]))

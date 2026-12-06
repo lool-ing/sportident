@@ -328,13 +328,18 @@ export const toRaceResult = (readout: ReaderBtReadout): IRaceResultData => {
       case PUNCH_TYPE.clear:
         Object.assign(result, { clearTime: time, clearWeekdayRaw: weekdayRaw });
         break;
+      // On the card a reserve record's fraction takes its code byte, so the code
+      // is unknown and left out, as on the serial read. A fraction of exactly 0
+      // cannot be told from the milliseconds; that code is kept.
       case PUNCH_TYPE.startReserve:
-        Object.assign(result, { startFirstTime: time, startFirstCode: p.code });
+        result.startFirstTime = time;
         if (subsec256) result.startFirstSubsec256 = subsec256;
+        else result.startFirstCode = p.code;
         break;
       case PUNCH_TYPE.finishReserve:
-        Object.assign(result, { finishFirstTime: time, finishFirstCode: p.code });
+        result.finishFirstTime = time;
         if (subsec256) result.finishFirstSubsec256 = subsec256;
+        else result.finishFirstCode = p.code;
         break;
     }
   }

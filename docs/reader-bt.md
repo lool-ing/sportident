@@ -62,6 +62,10 @@ written from the page as read on 2026-10-20, without a reader to test against.
 - Are the milliseconds derived from the card's 1/256 s? `toRaceResult`
   assumes so when it rounds them back to 1/256 s.
 - What time does a punch with no valid time on the card carry?
+- What code does the reader send for a reserve record with a fraction of a
+  second? On the card the fraction takes the code byte; `toRaceResult`
+  leaves the code out, as the serial read does, and keeps it in
+  `readout.punches`.
 - Does the reader have the SIAC measure its battery before it sends the
   voltage, or is it the value stored at the last measurement? The serial read
   can measure first (`measureSiacBattery`); the Reader BT protocol has no such
