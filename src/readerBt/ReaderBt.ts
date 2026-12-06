@@ -21,7 +21,8 @@ import {
 /** What the client needs from a connected Reader BT. */
 export interface GattLink {
   /** Write With Response to a characteristic. The client waits for each write
-   * to settle before the next. */
+   * to settle before the next, so the promise must settle (reject it when the
+   * link drops). */
   write(characteristic: string, bytes: Uint8Array): Promise<void>;
   /** Subscribe to notifications (not indications) of a characteristic. */
   subscribe(characteristic: string, onValue: (bytes: Uint8Array) => void): Promise<void>;
@@ -77,7 +78,7 @@ export class ReaderBt {
    * readout came. A new object per insertion, so a late callback can tell
    * whether its insertion is still the current one. */
   private current: { cardNumber: number; read: boolean } | undefined;
-  /** The last queued write: writes go one at a time, as Web Bluetooth rejects
+  /** The last queued write: writes go one at a time, as a platform may reject
    * a GATT operation while another one is in progress. */
   private writes: Promise<unknown> = Promise.resolve();
 

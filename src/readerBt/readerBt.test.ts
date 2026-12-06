@@ -591,7 +591,7 @@ describe('ReaderBt client', () => {
   });
 
   test('writes go one at a time: the next card’s request waits for the feedback write', async () => {
-    // Web Bluetooth rejects a GATT operation while another one is in progress.
+    // A platform may reject a GATT operation while another one is in progress.
     const { link, state, data, flush } = await setup();
     state(1111111, true);
     await flush();
