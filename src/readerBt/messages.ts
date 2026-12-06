@@ -48,6 +48,9 @@ export class ReaderBtDecodeError extends Error {
 }
 
 export const encodeMessage = (id: number, payload: ArrayLike<number> = []): Uint8Array => {
+  if (payload.length > 0xffff) {
+    throw new RangeError(`payload of ${payload.length} bytes does not fit a message`);
+  }
   const bytes = new Uint8Array(HEADER + payload.length);
   const view = new DataView(bytes.buffer);
   view.setUint16(0, id, true);

@@ -66,6 +66,10 @@ describe('Reader BT reassembly', () => {
     assert.equal(decodeReadout(last.message).cardNumber, 8123456);
   });
 
+  test('a payload longer than the 16-bit length field cannot be encoded', () => {
+    assert.throws(() => encodeMessage(READER_BT_MSG.feedback, new Uint8Array(0x10000)), RangeError);
+  });
+
   test('a whole message passes through unchanged', () => {
     const m = readout(1234567);
     assert.deepEqual(reassemble([m]), [{ message: m }]);
