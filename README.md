@@ -148,7 +148,8 @@ Reader BT is not paired, so the link is not encrypted.
 To beep only once a read is saved, construct it with
 `{ confirmReads: true }`: `cardRead` then gets a `confirm` function as its
 second argument, and the feedback waits for `confirm()` (or
-`confirm('error')`). The reader sets no time limit. If `confirm` never
+`confirm('error')`). If `confirm()` rejects (the feedback could not be
+written), it can be called again. The reader sets no time limit. If `confirm` never
 comes, it stays silent; the read is not lost from the card, and it is read
 again when the card goes back in. A `confirm` after the card is out plays
 nothing, so the next runner does not hear a beep meant for the previous

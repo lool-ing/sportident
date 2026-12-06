@@ -27,8 +27,10 @@ export interface GattLink {
   onDisconnect(listener: () => void): void;
 }
 
-/** Plays the feedback for a read, once, while its card is still in; later calls,
- * and calls after the card is out or the connection dropped, do nothing. */
+/** Plays the feedback for a read, once, while its card is still in: after the
+ * card is out or the connection dropped it plays nothing. A pending or
+ * successful call is shared; after a rejection (the write failed) it can be
+ * called again. */
 export type ConfirmRead = (type?: keyof typeof FEEDBACK) => Promise<void>;
 
 export interface ReaderBtEvents {
@@ -160,12 +162,14 @@ export class ReaderBt {
     const insertion = this.current;
     if (insertion?.cardNumber !== readout.cardNumber || insertion.read) return;
     insertion.read = true;
-    let confirmed = false;
-    const confirm: ConfirmRead = (type = 'ok') => {
-      if (confirmed || this.current !== insertion) return Promise.resolve();
-      confirmed = true;
-      return this.feedback(type);
-    };
+    let sent: Promise<void> | undefined;
+    const confirm: ConfirmRead = (type = 'ok') =>
+      (sent ??= (this.current === insertion ? this.feedback(type) : Promise.resolve()).catch(
+        (err: Error) => {
+          sent = undefined;
+          throw err;
+        }
+      ));
     this.emit('cardRead', readout, confirm);
     if (!this.confirmReads) confirm().catch((err: Error) => this.emit('error', err));
   }

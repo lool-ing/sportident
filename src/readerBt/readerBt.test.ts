@@ -434,6 +434,25 @@ describe('ReaderBt client', () => {
     );
   });
 
+  test('confirmReads: a pending confirm is shared, and a failed one can be called again', async () => {
+    const { link, confirms, state, data } = await setup({ confirmReads: true });
+    state(1111111, true);
+    data(readout(1111111));
+    const write = Promise.withResolvers<void>();
+    link.onWrite = () => write.promise;
+    const first = confirms[0]!();
+    const second = confirms[0]!();
+    link.onWrite = undefined;
+    write.reject(new Error('GATT write failed'));
+    await assert.rejects(first, /GATT write failed/);
+    await assert.rejects(second, /GATT write failed/);
+    await confirms[0]!();
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, FEEDBACK_OK, FEEDBACK_OK]
+    );
+  });
+
   test('confirmReads: the app can answer error feedback when it could not store the read', async () => {
     const { link, confirms, state, data } = await setup({ confirmReads: true });
     state(1111111, true);
