@@ -230,7 +230,8 @@ describe('Reader BT readout', () => {
   });
 
   test('complete SIAC readout: battery data decoded, owner data zeroed in the stored bytes', () => {
-    const owner = [...new TextEncoder().encode('\u0001Ann;Example;')];
+    // Stands in for the owner data: a byte pattern, not a name.
+    const owner = [0x01, 0xa5, 0x5a, 0xa5, 0x5a, 0xa5, 0x5a, 0xa5, 0x5a];
     const production = [43, 43, ...u16(120), ...u16(7), ...u16(2980), 24, 3, 15, 20, 11];
     const m = encodeMessage(READER_BT_MSG.cardReadoutComplete, [
       ...u32(8123456),
