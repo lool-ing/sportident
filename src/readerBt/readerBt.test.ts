@@ -104,6 +104,13 @@ describe('Reader BT reassembly', () => {
     assert.deepEqual(results[2], { message: Uint8Array.from(m) });
   });
 
+  test('a first segment whose total is longer than any message is rejected', () => {
+    // A message's length field is 16 bits, so it is at most 4 + 65535 bytes.
+    assert.deepEqual(reassemble([segment(1, [...u32(4 + 0x10000), 1, 2])]), [
+      { error: 'segment total 65540 is longer than any message' },
+    ]);
+  });
+
   test('a last segment short of the total length is dropped', () => {
     const m = [...readout(1234567)];
     const results = reassemble([

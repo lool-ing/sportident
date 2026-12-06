@@ -104,8 +104,13 @@ export class Reassembler {
         this.reset();
         return { error: 'first segment without total length' };
       }
+      const total = view(payload).getUint32(1, true);
+      if (total > HEADER + 0xffff) {
+        this.reset();
+        return { error: `segment total ${total} is longer than any message` };
+      }
       this.parts = [];
-      this.total = view(payload).getUint32(1, true);
+      this.total = total;
       this.received = 0;
       this.append(payload.subarray(5));
       if (lost) return { error: 'segmented message restarted' };
@@ -144,6 +149,7 @@ export class Reassembler {
   }
 
   private append(segment: Uint8Array): void {
+    if (segment.length === 0) return; // kept parts stay bounded by the total
     // A copy: a Node Buffer's slice() is a view, and the link may reuse its buffer.
     this.parts!.push(new Uint8Array(segment));
     this.received += segment.length;
