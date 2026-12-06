@@ -27,7 +27,8 @@ export interface GattLink {
   onDisconnect(listener: () => void): void;
 }
 
-/** Plays the feedback for a read, once; later calls do nothing. */
+/** Plays the feedback for a read, once, while its card is still in; later calls,
+ * and calls after the card is out or the connection dropped, do nothing. */
 export type ConfirmRead = (type?: keyof typeof FEEDBACK) => Promise<void>;
 
 export interface ReaderBtEvents {
@@ -49,7 +50,9 @@ type Listeners = { [E in keyof ReaderBtEvents]: Set<ReaderBtEvents[E]> };
  * With `confirmReads`, the feedback waits until the cardRead listener calls
  * `confirm`, so an app that stores the read first beeps only once it is saved.
  * The reader sets no time limit; without a confirm it stays silent, and the
- * card is read again when it goes back in.
+ * card is read again when it goes back in. A confirm after the card is out
+ * plays nothing: the feedback carries no card number, so it would sound for
+ * the next card.
  */
 export class ReaderBt {
   private readonly link: GattLink;
@@ -159,7 +162,7 @@ export class ReaderBt {
     insertion.read = true;
     let confirmed = false;
     const confirm: ConfirmRead = (type = 'ok') => {
-      if (confirmed) return Promise.resolve();
+      if (confirmed || this.current !== insertion) return Promise.resolve();
       confirmed = true;
       return this.feedback(type);
     };

@@ -409,6 +409,31 @@ describe('ReaderBt client', () => {
     );
   });
 
+  test('confirmReads: a confirm after its card is out plays nothing, so the next card hears no beep', async () => {
+    const { link, confirms, state, data } = await setup({ confirmReads: true });
+    state(1111111, true);
+    data(readout(1111111));
+    state(1111111, false);
+    state(2222222, true);
+    await confirms[0]!();
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, REQUEST]
+    );
+  });
+
+  test('confirmReads: a confirm after a dropped connection plays nothing', async () => {
+    const { link, confirms, state, data } = await setup({ confirmReads: true });
+    state(1111111, true);
+    data(readout(1111111));
+    link.dropConnection();
+    await confirms[0]!();
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST]
+    );
+  });
+
   test('confirmReads: the app can answer error feedback when it could not store the read', async () => {
     const { link, confirms, state, data } = await setup({ confirmReads: true });
     state(1111111, true);

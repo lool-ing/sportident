@@ -42,7 +42,8 @@ written from the page as read on 2026-10-20, without a reader to test against.
   by itself. The client writes OK feedback after each read, the counterpart
   of the serial ACK. With `confirmReads` it waits for the app to confirm, so
   an app can store the read first. The page sets no time limit for the
-  feedback.
+  feedback. The feedback carries no card number, so a confirm after the card
+  is out plays nothing.
 
 ## Left out on purpose
 
