@@ -73,8 +73,9 @@ export class ReaderBt {
 
   async start(): Promise<void> {
     this.link.onDisconnect(() => this.reset());
-    await this.link.subscribe(READER_BT_UUID.cardState, (b) => this.onCardState(b));
+    // Card data first: a card in requests a readout at once, and its reply needs a listener.
     await this.link.subscribe(READER_BT_UUID.cardData, (b) => this.onCardData(b));
+    await this.link.subscribe(READER_BT_UUID.cardState, (b) => this.onCardState(b));
   }
 
   on<E extends keyof ReaderBtEvents>(event: E, listener: ReaderBtEvents[E]): this {

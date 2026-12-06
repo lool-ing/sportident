@@ -241,6 +241,7 @@ describe('Reader BT readout', () => {
 /** Fake link: records writes, lets the test deliver notifications. */
 class FakeLink implements GattLink {
   writes: { characteristic: string; bytes: number[] }[] = [];
+  subscribed: string[] = [];
   private subs = new Map<string, (b: Uint8Array) => void>();
   private disconnect: (() => void) | undefined;
   failWrites = false;
@@ -251,6 +252,7 @@ class FakeLink implements GattLink {
   }
   async subscribe(characteristic: string, onValue: (b: Uint8Array) => void): Promise<void> {
     this.subs.set(characteristic, onValue);
+    this.subscribed.push(characteristic);
   }
   onDisconnect(listener: () => void): void {
     this.disconnect = listener;
@@ -290,6 +292,11 @@ const setup = async (opts: { confirmReads?: boolean } = {}) => {
 };
 
 describe('ReaderBt client', () => {
+  test('subscribes to card data before card state, so every request has a listener for its reply', async () => {
+    const { link } = await setup();
+    assert.deepEqual(link.subscribed, [READER_BT_UUID.cardData, READER_BT_UUID.cardState]);
+  });
+
   test('card in: request, segmented reply, cardRead, then OK feedback', async () => {
     const { link, events, state, data, flush } = await setup();
     state(8123456, true);
