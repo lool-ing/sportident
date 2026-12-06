@@ -144,7 +144,8 @@ export class Reassembler {
   }
 
   private append(segment: Uint8Array): void {
-    this.parts!.push(segment.slice());
+    // A copy: a Node Buffer's slice() is a view, and the link may reuse its buffer.
+    this.parts!.push(new Uint8Array(segment));
     this.received += segment.length;
   }
 }
@@ -256,7 +257,13 @@ export const decodeReadout = (bytes: Uint8Array): ReaderBtReadout => {
       timeMs: v.getUint32(at + 4, true),
     });
   }
-  const readout: ReaderBtReadout = { cardNumber, cardFamily, punches, bytes: bytes.slice() };
+  // A copy (not slice(), a view on a Node Buffer): the owner data is zeroed in it.
+  const readout: ReaderBtReadout = {
+    cardNumber,
+    cardFamily,
+    punches,
+    bytes: new Uint8Array(bytes),
+  };
   if (!complete) return readout;
   let owner = end;
   if (cardFamily === 15 && isSiacNumber(cardNumber) && payload.length >= end + SIAC_DATA_SIZE) {

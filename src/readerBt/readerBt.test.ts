@@ -113,6 +113,17 @@ describe('Reader BT reassembly', () => {
     assert.deepEqual(results[1], { error: 'segments do not add up to the total length' });
   });
 
+  test('segments are copied: a Buffer the link reuses after a push does not change the message', () => {
+    const m = [...readout(1234567)];
+    const first = Buffer.from(segment(1, [...u32(m.length), ...m.slice(0, 5)]));
+    const r = new Reassembler();
+    r.push(first);
+    first.fill(0);
+    assert.deepEqual(r.push(Buffer.from(segment(2, m.slice(5)))), {
+      message: Uint8Array.from(m),
+    });
+  });
+
   test('a header whose length disagrees with the bytes is an error', () => {
     const m = readout(1234567);
     const results = reassemble([m.subarray(0, m.length - 1)]);
@@ -230,6 +241,15 @@ describe('Reader BT readout', () => {
     const r = decodeReadout(m);
     assert.equal(r.battery, undefined);
     assert.deepEqual([...r.bytes.subarray(11)], [0, 0, 0, 0]);
+  });
+
+  test('the stored bytes are a copy: zeroing the owner data leaves a Buffer passed in unchanged', () => {
+    const m = Buffer.from(
+      encodeMessage(READER_BT_MSG.cardReadoutComplete, [...u32(1234567), 1, ...u16(0), 1, 65, 66])
+    );
+    const before = [...m];
+    decodeReadout(m);
+    assert.deepEqual([...m], before);
   });
 
   test('a time past Saturday has no day of week', () => {
