@@ -51,7 +51,10 @@ const feedbackMessage = (type: keyof typeof FEEDBACK): Uint8Array =>
  * battery data, with the owner data zeroed; minimal otherwise); on its reply, emit
  * cardRead and play the OK feedback (in readout mode the reader plays none
  * itself). A card out before the reply drops the read: a later reply for that
- * card is ignored and gets no feedback. One read per insertion.
+ * card is ignored and gets no feedback. If the same card goes back in before
+ * the old reply has come, that reply is used for the new insertion: replies
+ * carry no request id, and it holds the same card's data. One read per
+ * insertion.
  *
  * With `confirmReads`, the feedback waits until the cardRead listener calls
  * `confirm`, so an app that stores the read first beeps only once it is saved.
