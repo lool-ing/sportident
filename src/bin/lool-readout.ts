@@ -77,7 +77,8 @@ Options:
   --pretty                 Print a human-readable punch table instead of NDJSON
                            (ignored with --record and --replay)
   --measure-siac-battery   Have each SIAC measure its battery before its voltage
-                           is read (writes to the card; not hardware-tested)
+                           is read (writes to the card; not hardware-tested).
+                           Give it to --replay too for a recording made with it
   --record <basename>      Tee NDJSON to <basename>.expected.json AND capture
                            a directional wire transcript ('out <hex>' / 'in <hex>'
                            lines) to <basename>.bytes.hex. Allowed roots: the
@@ -172,12 +173,15 @@ const formatCrcHex = (pair: [number, number] | undefined): string => {
   );
 };
 
-const runReplay = async (basename: string): Promise<void> => {
+const runReplay = async (basename: string, measureSiacBattery: boolean): Promise<void> => {
   // Replay never touches the serial port — drive replayFixture and exit.
   // Allowed roots: cwd + /tmp so smoke-script-derived
   // fixtures committed to tests/fixtures/bench/ AND
   // temporary fixtures in /tmp both work.
-  const result = await replayFixture(basename, { allowedRoots: [process.cwd(), '/tmp'] });
+  const result = await replayFixture(basename, {
+    allowedRoots: [process.cwd(), '/tmp'],
+    measureSiacBattery,
+  });
   if (result.matches) {
     emitDiagnostic(`replay match: ${basename}`);
     process.exit(0);
@@ -272,7 +276,7 @@ const main = async (): Promise<void> => {
 
   // --replay short-circuits — no serial port, no recording.
   if (opts.replay !== undefined) {
-    await runReplay(opts.replay);
+    await runReplay(opts.replay, opts.measureSiacBattery);
     return;
   }
 

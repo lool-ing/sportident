@@ -35,6 +35,8 @@ export interface ReplayFixtureOpts {
   /** Roots under which `basename` is permitted to resolve. Default:
    * `[process.cwd()]`. Tests pass `[process.cwd(), '/tmp']`. */
   allowedRoots?: string[];
+  /** The recording was made with `--measure-siac-battery`. */
+  measureSiacBattery?: boolean;
 }
 
 type Direction = 'out' | 'in';
@@ -291,7 +293,9 @@ export const replayFixture = async (
   if (meta.device_serial !== undefined) emitterOpts.device_serial = meta.device_serial;
   const emitter = new NdjsonEmitter(emitterOpts);
 
-  const station = new SiMainStation(transport);
+  const station = new SiMainStation(transport, {
+    measureSiacBattery: opts.measureSiacBattery ?? false,
+  });
   station.on('connectionChanged', (state: 'opening' | 'open' | 'closed' | 'error') =>
     emitter.connection_changed({ state })
   );
@@ -318,6 +322,11 @@ export const replayFixture = async (
     })
   );
   station.on('frameError', (err: FrameError) => emitter.frame_error(err));
+  // Cards whose read has not ended yet (cardRead, or an error such as a pulled card).
+  let reading = 0;
+  station.on('cardInserted', () => reading++);
+  station.on('cardRead', () => reading--);
+  station.on('error', () => reading--);
 
   // mirror lool-readout.ts's lifecycle. The bin emits
   // a manual connection_changed/opening BEFORE transport.open(), then
@@ -344,8 +353,13 @@ export const replayFixture = async (
   // when the cursor hits an `out` or runs out.
   await transport.pumpRemaining();
 
-  // Let the post-pump events (card_read after GET_SI5 returns) settle.
-  await new Promise((r) => setTimeout(r, 80));
+  // Let the post-pump events (card_read after GET_SI5 returns) settle, and
+  // again while a card is still being read: a read can pause longer (100 ms
+  // after a SIAC battery measurement, a reply timeout).
+  const deadline = Date.now() + 10_000;
+  do {
+    await new Promise((r) => setTimeout(r, 80));
+  } while (reading > 0 && Date.now() < deadline);
 
   await station.close();
 

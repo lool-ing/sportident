@@ -23,8 +23,10 @@ import { SiMainStation } from '../SiStation/SiMainStation.ts';
 import type { BaseSiCard } from '../SiCard/BaseSiCard.ts';
 import { RecordSink } from './record.ts';
 import { replayFixture } from './replay.ts';
+import { wireReadout } from './lool-readout.ts';
 
 import { fixture as si5Fixture } from '../../tests/fixtures/upstream/si5-16-punches.ts';
+import { fixture as siacFixture } from '../../tests/fixtures/upstream/siac-typical.ts';
 
 const TMP = '/tmp';
 const NONCE = `${process.pid}-${Date.now()}`;
@@ -192,12 +194,71 @@ const captureFixture = async (basename: string): Promise<void> => {
   await sink.close();
 };
 
+// A SIAC read recorded as `lool-readout --record --measure-siac-battery` would.
+const captureMeasuredSiac = async (basename: string): Promise<void> => {
+  const fake = new RecordingFakeTransport();
+  setUpHandshakeRules(fake);
+  const sink = new RecordSink({
+    device_path: '/dev/ttyUSB0',
+    device_serial: 'test',
+    recordBasename: basename,
+    allowedRoots: [cwd, TMP],
+  });
+  fake.setSink(sink);
+  const station = new SiMainStation(fake, { measureSiacBattery: true });
+  wireReadout(station, fake, sink, { once: false }, () => Promise.resolve());
+  const read = new Promise((resolve) => station.once('cardRead', resolve));
+
+  sink.connection_changed({ state: 'opening' });
+  await fake.open();
+  await station.readCards();
+
+  const image = [...(siacFixture.storageData as number[]), ...new Array<number>(1024).fill(0xee)];
+  fake.addRule(
+    (c) => c[0] === proto.WAKEUP && c[2] === proto.cmd.SET_SI8,
+    () => renderFrame(proto.cmd.SET_SI8, [0x00, 0x0a, 0x7e])
+  );
+  fake.addRule(
+    (c) => c[0] === proto.WAKEUP && c[2] === proto.cmd.GET_SI8,
+    (c) =>
+      renderFrame(proto.cmd.GET_SI8, [
+        0x00,
+        0x0a,
+        c[4]!,
+        ...image.slice(c[4]! * 128, c[4]! * 128 + 128),
+      ])
+  );
+  const n = siacFixture.cardData.cardNumber as number;
+  fake.inject(
+    renderFrame(proto.cmd.SI8_DET, [0x00, 0x00, 0x0f, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff])
+  );
+  await read;
+  await station.close();
+  await sink.close();
+};
+
 describe('replayFixture — deterministic playback through directional transcript', () => {
   test('round-trip matches=true on a freshly captured fixture', async () => {
     const basename = newBasename('roundtrip');
     await captureFixture(basename);
 
     const result = await replayFixture(basename, { allowedRoots: [cwd, TMP] });
+    assert.strictEqual(result.matches, true, `expected match; got diff: ${result.diff ?? ''}`);
+  });
+
+  test('a recording with the SIAC battery measured replays with the same option', async () => {
+    const basename = newBasename('siac-measured');
+    await captureMeasuredSiac(basename);
+    assert.match(
+      fs.readFileSync(`${basename}.bytes.hex`, 'utf8'),
+      /^out FF 02 EA 05 7E 05 05 05 05 /m
+    );
+    assert.match(fs.readFileSync(`${basename}.expected.json`, 'utf8'), /"event":"card_read"/);
+
+    const result = await replayFixture(basename, {
+      allowedRoots: [cwd, TMP],
+      measureSiacBattery: true,
+    });
     assert.strictEqual(result.matches, true, `expected match; got diff: ${result.diff ?? ''}`);
   });
 
