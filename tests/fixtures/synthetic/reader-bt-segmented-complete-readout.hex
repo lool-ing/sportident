@@ -1,0 +1,11 @@
+# Reader BT complete readout (0x1103) of a made-up SIAC 8123456, split into
+# 4 0xA101 segment notifications (one per line). Tuesday: clear 10:00:00,
+# start 10:15:30.500 (code 1), control 31 10:20:00, finish 13:45:10.250
+# (code 2). Then the 13 SIAC bytes (hardware and software 4.3, 2980 mV,
+# battery date 2024-03-15) and 9 bytes standing in for the owner data: a
+# byte pattern, not a name. Built from the published message layout, not
+# recorded.
+01 A1 19 00 01 41 00 00 00 03 11 3D 00 40 F4 7B 00 0F 04 00 00 01 00 00 00 09 72 0C 00
+01 A1 15 00 00 03 01 00 C4 3B 80 0C 00 07 1F 00 80 58 84 0C 00 05 02 00 6A
+01 A1 15 00 00 2F 40 0D 2B 2B 78 00 07 00 A4 0B 18 03 0F 14 0B 01 A5 5A A5
+01 A1 06 00 02 5A A5 5A A5 5A

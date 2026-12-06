@@ -21,17 +21,14 @@ import { ReaderBt, type ConfirmRead, type GattLink } from './ReaderBt.ts';
 import { toHalfDayClock } from '../output/ndjson.ts';
 import { dayOfWeekFromRaw } from '../siProtocol.ts';
 
-const fixture = join(
-  import.meta.dirname,
-  '..',
-  '..',
-  'tests',
-  'fixtures',
-  'synthetic',
-  'reader-bt-segmented-readout.hex'
-);
-const notifications = (): Uint8Array[] =>
-  readFileSync(fixture, 'utf8')
+const MINIMAL = 'reader-bt-segmented-readout.hex';
+/** What the client asks a SIAC for. */
+const COMPLETE = 'reader-bt-segmented-complete-readout.hex';
+const notifications = (name = MINIMAL): Uint8Array[] =>
+  readFileSync(
+    join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'synthetic', name),
+    'utf8'
+  )
     .split('\n')
     .filter((l) => l.trim() && !l.startsWith('#'))
     .map((l) => Uint8Array.from(l.trim().split(/\s+/), (h) => parseInt(h, 16)));
@@ -339,11 +336,13 @@ const setup = async (opts: { confirmReads?: boolean } = {}) => {
   const reader = new ReaderBt(link, opts);
   const events: [string, unknown][] = [];
   const confirms: ConfirmRead[] = [];
+  const readouts: ReaderBtReadout[] = [];
   reader
     .on('cardInserted', (n) => events.push(['inserted', n]))
     .on('cardRead', (r, confirm) => {
       events.push(['read', r.cardNumber]);
       confirms.push(confirm);
+      readouts.push(r);
     })
     .on('cardRemoved', (n) => events.push(['removed', n]))
     .on('error', (e) => events.push(['error', e.message]));
@@ -352,7 +351,7 @@ const setup = async (opts: { confirmReads?: boolean } = {}) => {
     link.notify(READER_BT_UUID.cardState, cardState(card, inserted));
   const data = (bytes: Uint8Array) => link.notify(READER_BT_UUID.cardData, bytes);
   const flush = () => new Promise((r) => setImmediate(r));
-  return { link, events, confirms, state, data, flush };
+  return { link, events, confirms, readouts, state, data, flush };
 };
 
 describe('ReaderBt client', () => {
@@ -362,18 +361,20 @@ describe('ReaderBt client', () => {
   });
 
   test('card in: request, segmented reply, cardRead, then OK feedback', async () => {
-    const { link, events, state, data, flush } = await setup();
+    const { link, events, readouts, state, data, flush } = await setup();
     state(8123456, true);
     await flush();
     assert.deepEqual(link.writes, [
       { characteristic: READER_BT_UUID.cardData, bytes: REQUEST_SIAC },
     ]);
-    for (const n of notifications()) data(n);
+    for (const n of notifications(COMPLETE)) data(n);
     await flush();
     assert.deepEqual(events, [
       ['inserted', 8123456],
       ['read', 8123456],
     ]);
+    assert.equal(readouts[0]!.punches.length, 4);
+    assert.equal(readouts[0]!.battery?.batteryMillivolts, 2980);
     assert.deepEqual(link.writes[1], {
       characteristic: READER_BT_UUID.cardData,
       bytes: FEEDBACK_OK,
@@ -384,7 +385,7 @@ describe('ReaderBt client', () => {
     const { link, events, state, data, flush } = await setup();
     state(8123456, true);
     state(8123456, false);
-    for (const n of notifications()) data(n);
+    for (const n of notifications(COMPLETE)) data(n);
     await flush();
     assert.deepEqual(events, [
       ['inserted', 8123456],
@@ -438,12 +439,12 @@ describe('ReaderBt client', () => {
   test('a dropped connection mid-read loses the half message and the pending read', async () => {
     const { events, state, data, link, flush } = await setup();
     state(8123456, true);
-    const [first, second] = notifications();
+    const [first, second] = notifications(COMPLETE);
     data(first!);
     data(second!);
     link.dropConnection();
     // After reconnecting, the rest of the old message arrives without its start.
-    for (const n of notifications().slice(2)) data(n);
+    for (const n of notifications(COMPLETE).slice(2)) data(n);
     // A whole reply for the card read before the drop is not used either.
     data(readout(8123456));
     await flush();
