@@ -138,6 +138,11 @@ describe('SiMainStation: SIAC battery measurement', () => {
       r.log.filter((l) => l === MEASURE),
       [MEASURE]
     );
+    assert.deepEqual(r.log.slice(1, 3), [MEASURE, 'GET p3']);
+    assert.ok(
+      r.at[2]! - r.at[1]! >= 990,
+      `block 3 ${r.at[2]! - r.at[1]!} ms after the measurement`
+    );
     assert.equal(r.read.length, 1);
     assert.equal(r.log.at(-1), 'ACK');
   });
