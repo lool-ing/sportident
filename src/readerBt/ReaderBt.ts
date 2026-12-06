@@ -20,7 +20,8 @@ import {
 
 /** What the client needs from a connected Reader BT. */
 export interface GattLink {
-  /** Write With Response to a characteristic. */
+  /** Write With Response to a characteristic. The client waits for each write
+   * to settle before the next. */
   write(characteristic: string, bytes: Uint8Array): Promise<void>;
   /** Subscribe to notifications (not indications) of a characteristic. */
   subscribe(characteristic: string, onValue: (bytes: Uint8Array) => void): Promise<void>;
@@ -41,6 +42,9 @@ export interface ReaderBtEvents {
 }
 
 type Listeners = { [E in keyof ReaderBtEvents]: Set<ReaderBtEvents[E]> };
+
+const feedbackMessage = (type: keyof typeof FEEDBACK): Uint8Array =>
+  encodeMessage(READER_BT_MSG.feedback, [FEEDBACK[type]]);
 
 /**
  * Pull model: on a card in, request the readout (complete for a SIAC, for its
@@ -70,6 +74,9 @@ export class ReaderBt {
    * readout came. A new object per insertion, so a late callback can tell
    * whether its insertion is still the current one. */
   private current: { cardNumber: number; read: boolean } | undefined;
+  /** The last queued write: writes go one at a time, as Web Bluetooth rejects
+   * a GATT operation while another one is in progress. */
+  private writes: Promise<unknown> = Promise.resolve();
 
   constructor(link: GattLink, opts: { confirmReads?: boolean } = {}) {
     this.link = link;
@@ -95,10 +102,16 @@ export class ReaderBt {
 
   /** Flash and beep: ok (two short) or error (four short). */
   feedback(type: keyof typeof FEEDBACK): Promise<void> {
-    return this.link.write(
-      READER_BT_UUID.cardData,
-      encodeMessage(READER_BT_MSG.feedback, [FEEDBACK[type]])
+    return this.send(feedbackMessage(type));
+  }
+
+  /** Queues a write to card data; skipped if `wanted` is false when its turn comes. */
+  private send(bytes: Uint8Array, wanted = () => true): Promise<void> {
+    const turn = this.writes.then(() =>
+      wanted() ? this.link.write(READER_BT_UUID.cardData, bytes) : undefined
     );
+    this.writes = turn.catch(() => undefined);
+    return turn;
   }
 
   private emit<E extends keyof ReaderBtEvents>(event: E, ...args: Parameters<ReaderBtEvents[E]>) {
@@ -108,6 +121,7 @@ export class ReaderBt {
   private reset(): void {
     this.reassembler.reset();
     this.current = undefined;
+    this.writes = Promise.resolve();
   }
 
   private onCardState(bytes: Uint8Array): void {
@@ -129,19 +143,16 @@ export class ReaderBt {
     if (this.current?.cardNumber === cardNumber) return;
     const insertion = (this.current = { cardNumber, read: false });
     this.emit('cardInserted', cardNumber);
-    this.link
-      .write(
-        READER_BT_UUID.cardData,
-        encodeMessage(
-          isSiacNumber(cardNumber)
-            ? READER_BT_MSG.cardReadoutComplete
-            : READER_BT_MSG.cardReadoutMinimal
-        )
+    this.send(
+      encodeMessage(
+        isSiacNumber(cardNumber)
+          ? READER_BT_MSG.cardReadoutComplete
+          : READER_BT_MSG.cardReadoutMinimal
       )
-      .catch((err: Error) => {
-        if (this.current === insertion) this.current = undefined;
-        this.emit('error', err);
-      });
+    ).catch((err: Error) => {
+      if (this.current === insertion) this.current = undefined;
+      this.emit('error', err);
+    });
   }
 
   private onCardData(bytes: Uint8Array): void {
@@ -164,7 +175,7 @@ export class ReaderBt {
     insertion.read = true;
     let sent: Promise<void> | undefined;
     const confirm: ConfirmRead = (type = 'ok') =>
-      (sent ??= (this.current === insertion ? this.feedback(type) : Promise.resolve()).catch(
+      (sent ??= this.send(feedbackMessage(type), () => this.current === insertion).catch(
         (err: Error) => {
           sent = undefined;
           throw err;

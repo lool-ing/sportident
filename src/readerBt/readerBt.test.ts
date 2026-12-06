@@ -245,13 +245,20 @@ class FakeLink implements GattLink {
   private subs = new Map<string, (b: Uint8Array) => void>();
   private disconnect: (() => void) | undefined;
   failWrites = false;
-  /** Lets a test hold or fail a write: the write settles with the returned promise. */
-  onWrite: (() => Promise<void>) | undefined;
+  private held: Promise<void> | undefined;
 
+  /** Holds the next write until the test settles the returned promise. */
+  holdNextWrite(): PromiseWithResolvers<void> {
+    const write = Promise.withResolvers<void>();
+    this.held = write.promise;
+    return write;
+  }
   async write(characteristic: string, bytes: Uint8Array): Promise<void> {
     if (this.failWrites) throw new Error('GATT write failed');
     this.writes.push({ characteristic, bytes: [...bytes] });
-    await this.onWrite?.();
+    const held = this.held;
+    this.held = undefined;
+    await held;
   }
   async subscribe(characteristic: string, onValue: (b: Uint8Array) => void): Promise<void> {
     this.subs.set(characteristic, onValue);
@@ -359,6 +366,7 @@ describe('ReaderBt client', () => {
     const { link, events, state, data, flush } = await setup();
     state(1111111, true);
     data(readout(1111111));
+    await flush();
     state(1111111, true);
     state(1111111, false);
     state(1111111, true);
@@ -435,14 +443,13 @@ describe('ReaderBt client', () => {
   });
 
   test('confirmReads: a pending confirm is shared, and a failed one can be called again', async () => {
-    const { link, confirms, state, data } = await setup({ confirmReads: true });
+    const { link, confirms, state, data, flush } = await setup({ confirmReads: true });
     state(1111111, true);
     data(readout(1111111));
-    const write = Promise.withResolvers<void>();
-    link.onWrite = () => write.promise;
+    await flush();
+    const write = link.holdNextWrite();
     const first = confirms[0]!();
     const second = confirms[0]!();
-    link.onWrite = undefined;
     write.reject(new Error('GATT write failed'));
     await assert.rejects(first, /GATT write failed/);
     await assert.rejects(second, /GATT write failed/);
@@ -494,10 +501,8 @@ describe('ReaderBt client', () => {
 
   test('a late failure of an earlier request does not cancel the request after it', async () => {
     const { link, events, state, data, flush } = await setup();
-    const first = Promise.withResolvers<void>();
-    link.onWrite = () => first.promise;
+    const first = link.holdNextWrite();
     state(1111111, true);
-    link.onWrite = undefined;
     state(1111111, false);
     state(1111111, true);
     first.reject(new Error('GATT write failed'));
@@ -507,6 +512,29 @@ describe('ReaderBt client', () => {
     assert.deepEqual(
       events.map(([e]) => e),
       ['inserted', 'removed', 'inserted', 'error', 'read']
+    );
+  });
+
+  test('writes go one at a time: the next card’s request waits for the feedback write', async () => {
+    // Web Bluetooth rejects a GATT operation while another one is in progress.
+    const { link, state, data, flush } = await setup();
+    state(1111111, true);
+    await flush();
+    const feedback = link.holdNextWrite();
+    data(readout(1111111));
+    await flush();
+    state(1111111, false);
+    state(2222222, true);
+    await flush();
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, FEEDBACK_OK]
+    );
+    feedback.resolve();
+    await flush();
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, FEEDBACK_OK, REQUEST]
     );
   });
 });
