@@ -61,10 +61,10 @@ export class ReaderBt {
     error: new Set(),
   };
   private readonly reassembler = new Reassembler();
-  /** Card whose readout is requested and not yet received. */
-  private reading: number | undefined;
-  /** Card read during its current insertion. */
-  private read: number | undefined;
+  /** The card in the reader, from its card in to its card out; `read` once its
+   * readout came. A new object per insertion, so a late callback can tell
+   * whether its insertion is still the current one. */
+  private current: { cardNumber: number; read: boolean } | undefined;
 
   constructor(link: GattLink, opts: { confirmReads?: boolean } = {}) {
     this.link = link;
@@ -102,8 +102,7 @@ export class ReaderBt {
 
   private reset(): void {
     this.reassembler.reset();
-    this.reading = undefined;
-    this.read = undefined;
+    this.current = undefined;
   }
 
   private onCardState(bytes: Uint8Array): void {
@@ -118,14 +117,12 @@ export class ReaderBt {
     }
     const { cardNumber, inserted } = state;
     if (!inserted) {
-      if (this.reading === cardNumber) this.reading = undefined;
-      if (this.read === cardNumber) this.read = undefined;
+      if (this.current?.cardNumber === cardNumber) this.current = undefined;
       this.emit('cardRemoved', cardNumber);
       return;
     }
-    if (this.reading === cardNumber || this.read === cardNumber) return;
-    this.reading = cardNumber;
-    this.read = undefined;
+    if (this.current?.cardNumber === cardNumber) return;
+    const insertion = (this.current = { cardNumber, read: false });
     this.emit('cardInserted', cardNumber);
     this.link
       .write(
@@ -137,7 +134,7 @@ export class ReaderBt {
         )
       )
       .catch((err: Error) => {
-        if (this.reading === cardNumber) this.reading = undefined;
+        if (this.current === insertion) this.current = undefined;
         this.emit('error', err);
       });
   }
@@ -157,9 +154,9 @@ export class ReaderBt {
       return;
     }
     // A reply for a card that was pulled, or never requested, is not used.
-    if (readout.cardNumber !== this.reading) return;
-    this.reading = undefined;
-    this.read = readout.cardNumber;
+    const insertion = this.current;
+    if (insertion?.cardNumber !== readout.cardNumber || insertion.read) return;
+    insertion.read = true;
     let confirmed = false;
     const confirm: ConfirmRead = (type = 'ok') => {
       if (confirmed) return Promise.resolve();

@@ -245,10 +245,13 @@ class FakeLink implements GattLink {
   private subs = new Map<string, (b: Uint8Array) => void>();
   private disconnect: (() => void) | undefined;
   failWrites = false;
+  /** Lets a test hold or fail a write: the write settles with the returned promise. */
+  onWrite: (() => Promise<void>) | undefined;
 
   async write(characteristic: string, bytes: Uint8Array): Promise<void> {
     if (this.failWrites) throw new Error('GATT write failed');
     this.writes.push({ characteristic, bytes: [...bytes] });
+    await this.onWrite?.();
   }
   async subscribe(characteristic: string, onValue: (b: Uint8Array) => void): Promise<void> {
     this.subs.set(characteristic, onValue);
@@ -442,6 +445,24 @@ describe('ReaderBt client', () => {
     assert.deepEqual(
       link.writes.map((w) => w.bytes),
       [REQUEST]
+    );
+  });
+
+  test('a late failure of an earlier request does not cancel the request after it', async () => {
+    const { link, events, state, data, flush } = await setup();
+    const first = Promise.withResolvers<void>();
+    link.onWrite = () => first.promise;
+    state(1111111, true);
+    link.onWrite = undefined;
+    state(1111111, false);
+    state(1111111, true);
+    first.reject(new Error('GATT write failed'));
+    await flush();
+    data(readout(1111111));
+    await flush();
+    assert.deepEqual(
+      events.map(([e]) => e),
+      ['inserted', 'removed', 'inserted', 'error', 'read']
     );
   });
 });
