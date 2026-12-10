@@ -168,6 +168,30 @@ describe('station clock, direct', () => {
   });
 });
 
+describe('station clock, set', () => {
+  test('takes the time to set at the call, before the reader switches mode', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      let clock = SAT_PM.getTime();
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) {
+          clock += 1500; // a slow mode switch
+          return msReply(parameters);
+        }
+        if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+        if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+        return undefined;
+      });
+      await set(new SiMainStation(transport), SAT_PM, { now: () => clock, sleep: noSleep });
+      // 13:05:09.000: the 1.5 s the switch took.
+      assert.deepEqual(
+        transport.sent.find((s) => s.command === proto.cmd.SET_TIME)?.parameters,
+        [26, 12, 12, 0x0d, 0x0f, 0x45, 0x00],
+        set.name
+      );
+    }
+  });
+});
+
 describe('station clock, coupled', () => {
   test('getCoupledStationTime: remote mode, retried GET_TIME, direct mode again', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {

@@ -69,16 +69,15 @@ async function readTime(
   };
 }
 
-/** SET_TIME, then read the clock back. `date` is the time to set as of the
- * call; each attempt sends it advanced by the time gone since, so a retry
- * does not set a stale time. */
+/** SET_TIME, then read the clock back. `lead` is the time to set minus the
+ * computer's clock, taken at the public call: each attempt sends now + lead,
+ * so neither the mode switch nor a retry makes the time stale. */
 async function writeTime(
   send: CoupledSend,
-  date: Date,
+  lead: number,
   now: () => number,
   asleepOnExhaustion = false
 ): Promise<StationTime> {
-  const lead = date.getTime() - now();
   await send(
     () => ({ command: proto.cmd.SET_TIME, parameters: date2arr(new Date(now() + lead)) }),
     asleepOnExhaustion
@@ -108,7 +107,9 @@ export async function setStationTime(
   date: Date,
   options: ClockOptions = {}
 ): Promise<StationTime> {
-  return writeTime(await direct(station), date, options.now ?? Date.now);
+  const now = options.now ?? Date.now;
+  const lead = date.getTime() - now();
+  return writeTime(await direct(station), lead, now);
 }
 
 /** Read the clock of a station coupled on top of the one in the USB port
@@ -130,7 +131,7 @@ export async function setCoupledStationTime(
   date: Date,
   options: CoupledClockOptions = {}
 ): Promise<StationTime> {
-  return withCoupledStation(station, options, (send) =>
-    writeTime(send, date, options.now ?? Date.now, true)
-  );
+  const now = options.now ?? Date.now;
+  const lead = date.getTime() - now();
+  return withCoupledStation(station, options, (send) => writeTime(send, lead, now, true));
 }
