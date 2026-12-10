@@ -6,10 +6,7 @@ export default defineConfig({
   define: { __LOOL_VERSION__: JSON.stringify(pkg.version) },
   entry: ['src/index.ts', 'src/bin/lool-readout.ts', 'src/bin/lool-trainer.ts'],
   format: ['esm', 'cjs'],
-  // TypeScript 6 deprecates baseUrl, and tsup 8.5.1 (the last release)
-  // always injects baseUrl into its dts build. Scoped to tsup only;
-  // typecheck still reports deprecations.
-  dts: { compilerOptions: { ignoreDeprecations: '6.0' } },
+  dts: true,
   sourcemap: true,
   clean: true,
   target: 'node26',
