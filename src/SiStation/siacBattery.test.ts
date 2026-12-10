@@ -147,10 +147,11 @@ describe('SiMainStation: SIAC battery measurement', () => {
     assert.equal(r.log.at(-1), 'ACK');
   });
 
-  test('another card answers block 0: no write to it', async () => {
+  test('another card answers block 0: the read fails, no write, no more pages, no ACK', async () => {
     const r = await run('reply', { measureSiacBattery: true }, 400, card, SI10);
-    assert.deepEqual(r.log.slice(0, 2), ['GET p0', 'GET p3']);
-    assert.ok(!r.log.some((l) => l.startsWith('SET')));
+    assert.deepEqual(r.log, ['GET p0']);
+    assert.deepEqual(r.read, []);
+    assert.deepEqual(r.errors, [`block 0 is card ${SI10}, not the detected ${card}`]);
   });
 
   test('a card that is not a SIAC is not written to, even if it reads block 3', async () => {
