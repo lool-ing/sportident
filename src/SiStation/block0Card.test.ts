@@ -106,12 +106,21 @@ const run = async (
   const station = new SiMainStation(fake, opts);
   const read: number[] = [];
   const errors: string[] = [];
-  station.on('cardRead', (c: { cardNumber: number }) => read.push(c.cardNumber));
-  station.on('error', (e: Error) => errors.push(e.message));
+  // The read ends in cardRead or an error; after an error nothing is sent.
+  const ended = new Promise<void>((resolve) => {
+    station.on('cardRead', (c: { cardNumber: number }) => {
+      read.push(c.cardNumber);
+      resolve();
+    });
+    station.on('error', (e: Error) => {
+      errors.push(e.message);
+      resolve();
+    });
+  });
   fake.inject(
     frame(kind.det, [0, 0, kind.det === proto.cmd.SI8_DET ? 0x0f : 0, ...num(kind.detected)])
   );
-  await new Promise((r) => setTimeout(r, 150));
+  await ended;
   await station.close();
   return { read, errors, log: fake.log };
 };
@@ -124,7 +133,7 @@ const assertFailed = (kind: Kind, r: Awaited<ReturnType<typeof run>>): void => {
   assert.deepEqual(r.log, [kind.first]);
 };
 
-describe('SiMainStation: another card answers block 0', () => {
+describe('SiMainStation: another card answers block 0', { timeout: 5_000 }, () => {
   for (const kind of KINDS) {
     test(`${kind.name}: the read fails, no cardRead, no more pages, no ACK`, async () => {
       assertFailed(kind, await run(kind));
