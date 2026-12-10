@@ -745,6 +745,25 @@ describe('station clock, set', () => {
     }
   });
 
+  test('sets a station whose clock was never set', async () => {
+    // Year byte 0x30, month 0, day 0: no time to show, but the station answers.
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      let written: number[] | undefined;
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.SET_TIME) written = parameters;
+        if (command === proto.cmd.SET_TIME || command === proto.cmd.GET_TIME)
+          return timeReply(command, written ?? [0x30, 0, 0, 0, 0, 0, 0]);
+        return undefined;
+      });
+      const t = await set(new SiMainStation(transport), SAT_PM, {
+        now: () => SAT_PM.getTime(),
+        sleep: noSleep,
+      });
+      assert.equal(t.time.getTime(), SAT_PM.getTime(), set.name);
+    }
+  });
+
   test('refuses a date the station cannot hold before sending anything', async () => {
     for (const set of [setStationTime, setCoupledStationTime]) {
       for (const date of [new Date(NaN), new Date(1999, 11, 31), new Date(2100, 0, 1)]) {

@@ -196,7 +196,7 @@ async function writeOnce(send: CoupledSend, lead: number, now: () => number): Pr
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read finds an asleep
  * station (no reply: asleepOnExhaustion) before anything is written, and
- * times the link: the time is sent ahead by half its round trip, the one-way
+ * times the link (the time in it need not be valid): the time is sent ahead by half its round trip, the one-way
  * delay if both ways take as long, at most MAX_AHEAD_MS, and not at all when
  * no read was quick. A read-back more than CORRECT_ABOVE_MS off is corrected
  * once, when the write and the read were quick and their round trips can
@@ -208,7 +208,10 @@ async function writeTime(
   now: () => number,
   asleepOnExhaustion = false
 ): Promise<StationTime> {
-  const { uncertaintyMs: roundTrip } = await readQuick(send, now, asleepOnExhaustion);
+  // Contact and timing only: a clock never set (month 0) is no reason not to set it.
+  const first = await quickSample(send, now, asleepOnExhaustion);
+  if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
+  const roundTrip = trip(first);
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.min(roundTrip / 2, MAX_AHEAD_MS);
   const writeTrip = await writeOnce(send, lead + ahead, now);
   const back = await readQuick(send, now);
