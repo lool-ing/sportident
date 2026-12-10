@@ -102,13 +102,14 @@ export {
   readBackupMemory,
   readCoupledBackupMemory,
   CoupledStationAsleepError,
+  ReaderModeUnknownError,
   parseBackupBlock,
   parseBackupPointerFrame,
   parseBackupDataFrame,
   BLOCK_SIZE,
   MAX_ITERATIONS,
 } from './SiStation/readBackup.ts';
-export type { BackupRecord, CoupledReadOptions } from './SiStation/readBackup.ts';
+export type { BackupRecord, CoupledOutcome, CoupledReadOptions } from './SiStation/readBackup.ts';
 
 // --- Station clock (GET_TIME / SET_TIME, direct or coupled) --------------------
 export {

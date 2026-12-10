@@ -301,6 +301,30 @@ export class CoupledStationAsleepError extends Error {
   }
 }
 
+/** What a coupled operation itself gave: its result or its error. */
+export type CoupledOutcome = { ok: true; value: unknown } | { ok: false; error: unknown };
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/**
+ * The reader's direct mode could not be confirmed after a coupled operation:
+ * it may still forward every command, card reads too, to the coupled station.
+ * `operation` says what the operation itself did (a clock may well be set);
+ * `cause` is why direct mode was not confirmed.
+ */
+export class ReaderModeUnknownError extends Error {
+  readonly operation: CoupledOutcome;
+  constructor(operation: CoupledOutcome, restoreError: unknown) {
+    super(
+      `${operation.ok ? 'the coupled operation succeeded' : `the coupled operation failed: ${messageOf(operation.error)}`}; ` +
+        `then the reader's direct mode could not be confirmed: ${messageOf(restoreError)}`,
+      { cause: restoreError }
+    );
+    this.name = 'ReaderModeUnknownError';
+    this.operation = operation;
+  }
+}
+
 /** Options for readCoupledBackupMemory (all optional; defaults match §2.5). */
 export interface CoupledReadOptions {
   /** Max attempts per forwarded command before giving up (§2.5: "Repeat
@@ -417,8 +441,10 @@ export function oneAtATime<T>(station: ISiStation, fn: () => Promise<T>): Promis
  *      all subsequent commands are forwarded to the coupled station.
  *   2. `fn(send)`: each command it sends is forwarded with the §2.5 retry loop,
  *      because inductive sync is flaky on the first forwarded instructions.
- *   3. SET_MS(P_MS_DIRECT = 0x4D) in a finally — ALWAYS restore the master to
- *      direct mode so the next live card read works, even if `fn` throws.
+ *   3. SET_MS(P_MS_DIRECT = 0x4D) — ALWAYS restore the master to direct mode
+ *      so the next live card read works, even if step 1 or `fn` throws.
+ *      When the echo does not confirm direct mode, throws
+ *      ReaderModeUnknownError, which carries `fn`'s result or error.
  */
 export function withCoupledStation<T>(
   station: ISiStation,
@@ -440,34 +466,42 @@ async function remoteMode<T>(
     sleep: options.sleep ?? defaultSleep,
   };
 
-  // Step 1: switch master → transparent/slave mode. This itself can need a
-  // retry; the master echoes the M/S byte back.
-  const [reply] = await sendWithRetry(
-    station,
-    { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
-    retryOpts
-  );
-
+  let operation: CoupledOutcome;
   try {
-    // Inside the try: after a reply in the wrong shape, restore direct mode too.
-    assertMode(reply, proto.P_MS_REMOTE);
-    return await fn((message, asleepOnExhaustion) =>
-      sendWithRetry(station, message, retryOpts, asleepOnExhaustion)
+    // Step 1: switch master → transparent/slave mode. This itself can need a
+    // retry; the master echoes the M/S byte back. Inside the try: the switch
+    // may have happened even when no reply, or a wrong one, came back.
+    const [reply] = await sendWithRetry(
+      station,
+      { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
+      retryOpts
     );
-  } finally {
-    // Step 3: ALWAYS restore direct/master mode so live card reads resume.
-    // Best-effort — if even this fails we don't want to mask the original
-    // error, so swallow any restore failure.
-    try {
-      await sendWithRetry(
-        station,
-        { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
-        retryOpts
-      );
-    } catch {
-      /* best-effort restore; original error (if any) propagates */
-    }
+    assertMode(reply, proto.P_MS_REMOTE);
+    operation = {
+      ok: true,
+      value: await fn((message, asleepOnExhaustion) =>
+        sendWithRetry(station, message, retryOpts, asleepOnExhaustion)
+      ),
+    };
+  } catch (error) {
+    operation = { ok: false, error };
   }
+
+  // Step 3: ALWAYS restore direct/master mode so live card reads resume, and
+  // confirm it from the echo. If that fails the caller must know, with what
+  // the operation itself did.
+  try {
+    const [reply] = await sendWithRetry(
+      station,
+      { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
+      retryOpts
+    );
+    assertMode(reply, proto.P_MS_DIRECT);
+  } catch (restoreError) {
+    throw new ReaderModeUnknownError(operation, restoreError);
+  }
+  if (!operation.ok) throw operation.error;
+  return operation.value as T;
 }
 
 /**
@@ -480,9 +514,9 @@ async function remoteMode<T>(
  *   2. GET_SYS_VAL + GET_BACKUP loop (identical to direct readBackupMemory),
  *      each wrapped in the §2.5 retry-on-NAK loop because inductive sync is
  *      flaky on the first forwarded instructions.
- *   3. SET_MS(P_MS_DIRECT = 0x4D) in a finally — ALWAYS restore the master to
- *      direct mode so the next live card read works, even if the backup read
- *      throws.
+ *   3. SET_MS(P_MS_DIRECT = 0x4D) — ALWAYS restore the master to direct mode
+ *      so the next live card read works, even if the backup read throws.
+ *      Unconfirmed: ReaderModeUnknownError, with the records or the error.
  *
  * @param station  The master station (SiMainStation) the check unit sits on.
  * @param options  Retry/timing knobs (see CoupledReadOptions).

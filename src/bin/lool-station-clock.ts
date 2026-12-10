@@ -19,6 +19,8 @@ import {
   type StationTime,
 } from '../SiStation/stationClock.ts';
 import { emitDiagnostic } from '../output/diagnostics.ts';
+import { ReaderModeUnknownError } from '../SiStation/readBackup.ts';
+import type { ISiStation } from '../SiStation/ISiStation.ts';
 
 export interface ClockCliOpts {
   mode: 'show' | 'set';
@@ -44,6 +46,11 @@ Options:
   --help, -h        Show this help.
 
 The station keeps local time: check this computer's clock and time zone first.
+
+Exit codes:
+  0   Done.
+  1   Failed.
+  2   Done, but the reader did not confirm direct mode afterwards: run --show.
 `;
 
 export const parseClockArgs = (argv: string[]): ClockCliOpts => {
@@ -93,6 +100,33 @@ export const formatClock = (t: StationTime): string => {
   );
 };
 
+/** Shows or sets the clock. `warning` when that was done but the reader's
+ * direct mode is not confirmed afterwards. */
+export const runClock = async (
+  station: ISiStation,
+  opts: ClockCliOpts
+): Promise<{ out: string; warning?: string }> => {
+  const run = (): Promise<StationTime> => {
+    if (opts.mode === 'show') {
+      return opts.coupled ? getCoupledStationTime(station) : getStationTime(station);
+    }
+    const now = new Date();
+    return opts.coupled ? setCoupledStationTime(station, now) : setStationTime(station, now);
+  };
+  const head = opts.mode === 'set' ? "set from this computer's clock, read back:\n" : '';
+  try {
+    return { out: head + formatClock(await run()) };
+  } catch (err) {
+    if (!(err instanceof ReaderModeUnknownError && err.operation.ok)) throw err;
+    return {
+      out: head + formatClock(err.operation.value as StationTime),
+      warning:
+        `${err.message}. The reader may still pass everything to the station on it: ` +
+        'run lool-station-clock --show to put it back in direct mode.',
+    };
+  }
+};
+
 const main = async (): Promise<void> => {
   const opts = parseClockArgs(process.argv.slice(2));
   const transport = new SerialTransport({ path: opts.serial, baudRate: 38400 });
@@ -101,17 +135,12 @@ const main = async (): Promise<void> => {
   const station = new SiTargetMultiplexer(transport);
   await transport.open();
   try {
-    let t: StationTime;
-    if (opts.mode === 'set') {
-      const now = new Date();
-      t = opts.coupled
-        ? await setCoupledStationTime(station, now)
-        : await setStationTime(station, now);
-      process.stdout.write("set from this computer's clock, read back:\n");
-    } else {
-      t = opts.coupled ? await getCoupledStationTime(station) : await getStationTime(station);
+    const { out, warning } = await runClock(station, opts);
+    process.stdout.write(out);
+    if (warning) {
+      emitDiagnostic(`warning: ${warning}`);
+      process.exitCode = 2;
     }
-    process.stdout.write(formatClock(t));
   } finally {
     await station.close();
   }

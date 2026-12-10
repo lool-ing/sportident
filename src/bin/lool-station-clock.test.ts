@@ -6,7 +6,10 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { formatClock, parseClockArgs } from './lool-station-clock.ts';
+import { proto } from '../constants.ts';
+import { date2arr } from '../siProtocol.ts';
+import type { ISiStation } from '../SiStation/ISiStation.ts';
+import { formatClock, parseClockArgs, runClock } from './lool-station-clock.ts';
 
 describe('lool-station-clock arguments', () => {
   test('--show on the default port, direct', () => {
@@ -68,5 +71,27 @@ describe('lool-station-clock output', () => {
     });
     assert.match(out, /^station 2: 2026-12-12 13:05:07\.500 Sat \(station weekday: Fri\)\n/);
     assert.match(out, /offset: {4}-0\.041 s ±0\.004 s \(station behind\)\n$/);
+  });
+});
+
+describe('lool-station-clock run', () => {
+  test('a coupled set whose return to direct mode fails: the time, and a warning', async () => {
+    // Station 2 answers; the reader never confirms direct mode again.
+    const station: ISiStation = {
+      sendMessage(m) {
+        if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+        const { command, parameters: p } = m;
+        if (command === proto.cmd.SET_MS && p[0] === proto.P_MS_DIRECT)
+          return Promise.reject(new Error('no reply'));
+        if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 2, p[0]!]]);
+        if (command === proto.cmd.SET_TIME) return Promise.resolve([[command, 9, 0, 2, ...p]]);
+        return Promise.resolve([[command, 9, 0, 2, ...date2arr(new Date())]]);
+      },
+    };
+
+    const r = await runClock(station, { mode: 'set', coupled: true, serial: '/dev/null' });
+
+    assert.match(r.out, /^set from this computer's clock, read back:\nstation 2: /);
+    assert.match(r.warning ?? '', /direct mode could not be confirmed.*--show/);
   });
 });

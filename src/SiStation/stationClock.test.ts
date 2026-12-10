@@ -13,7 +13,7 @@ import { proto } from '../constants.ts';
 import { render } from '../siProtocol.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
-import { CoupledStationAsleepError } from './readBackup.ts';
+import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import {
   getCoupledStationTime,
   getStationTime,
@@ -265,6 +265,70 @@ describe('station clock, mode switch', () => {
         });
       }
     }
+  });
+});
+
+describe('station clock, restoring direct mode', () => {
+  const fast = { sleep: noSleep, maxRetries: 2, attemptTimeoutMs: 20 };
+  /** A reader whose SET_MS(mode) replies come from `ms`; the coupled station
+   * answers SET_TIME, and GET_TIME unless `asleep`. */
+  const reader = (ms: (mode: number) => Reply, asleep = false) =>
+    new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return ms(parameters[0]!);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME && !asleep) return timeReply(command, SAT_PM_BYTES);
+      return undefined;
+    });
+  const echo = (mode: number) => msReply([mode]);
+
+  test('restores direct mode even when the switch to remote got no reply', async () => {
+    const transport = reader((mode) => (mode === proto.P_MS_REMOTE ? undefined : echo(mode)));
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, fast),
+      (err: Error) => !(err instanceof ReaderModeUnknownError) && /0xf0/.test(err.message)
+    );
+    assert.equal(transport.sent.filter((s) => s.command === proto.cmd.SET_TIME).length, 0);
+    assert.deepEqual(transport.sent.at(-1), {
+      command: proto.cmd.SET_MS,
+      parameters: [proto.P_MS_DIRECT],
+    });
+  });
+
+  test('a clock set but direct mode unconfirmed: the result comes with the error', async () => {
+    const lost = (mode: number) => (mode === proto.P_MS_DIRECT ? undefined : echo(mode));
+    const stuck = () => echo(proto.P_MS_REMOTE); // the reader stays in remote mode
+    for (const ms of [lost, stuck]) {
+      const transport = reader(ms);
+      const err: unknown = await setCoupledStationTime(
+        new SiMainStation(transport),
+        SAT_PM,
+        fast
+      ).then(
+        () => assert.fail('resolved although direct mode was not confirmed'),
+        (e: unknown) => e
+      );
+      assert.ok(err instanceof ReaderModeUnknownError);
+      assert.ok(err.operation.ok, 'the clock was set');
+      assert.equal((err.operation.value as { stationCode: number }).stationCode, 31);
+      assert.ok(err.cause instanceof Error);
+    }
+  });
+
+  test('when the operation and the restore both fail, both errors are there', async () => {
+    const transport = reader(
+      (mode) => (mode === proto.P_MS_DIRECT ? undefined : echo(mode)),
+      true // the coupled station never answers GET_TIME
+    );
+    const err: unknown = await getCoupledStationTime(new SiMainStation(transport), fast).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ReaderModeUnknownError);
+    assert.ok(!err.operation.ok);
+    assert.ok(err.operation.error instanceof CoupledStationAsleepError);
+    assert.ok(err.cause instanceof Error);
+    assert.match(err.message, /asleep/);
+    assert.match(err.message, /direct mode/);
   });
 });
 
