@@ -560,7 +560,7 @@ function linkedStation(
 }
 
 describe('station clock, precision over a slow link', () => {
-  // Stations read their clock as they answer (T21: reads of one clock agree
+  // Stations read their clock as they answer (on hardware, reads of one clock agree
   // against the reply's arrival, not against the request).
   test('a station that takes 125 ms to answer is not shown half of it off', async () => {
     const s = linkedStation(
@@ -590,7 +590,7 @@ describe('station clock, precision over a slow link', () => {
   });
 
   test('a station that sets its clock on arrival, slow way back: within a step', async () => {
-    // Like the coupled unit in T21: the request takes 40 ms, the station 20 ms
+    // Like a BSF9 coupled on a BSM8: the request takes 40 ms, the station 20 ms
     // to read its clock, the reply 20 ms back through the reader.
     for (const set of [setStationTime, setCoupledStationTime]) {
       const s = linkedStation(
@@ -607,7 +607,7 @@ describe('station clock, precision over a slow link', () => {
 });
 
 describe('station clock, set corrected from the read-back', () => {
-  // Like the BSM8 in T21: 125 ms pass before the station reads or sets its
+  // Like a BSM8 measured on hardware: 125 ms pass before the station reads or sets its
   // clock, and it lands 60 ms behind after the first write.
   const slowStation = () =>
     linkedStation(

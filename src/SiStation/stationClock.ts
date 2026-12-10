@@ -78,7 +78,7 @@ export const LONG_READ_MS = 250;
 /** At most this much is added to the time sent for the link's delay. */
 const MAX_AHEAD_MS = 75;
 /** A read-back further off than this is corrected, once. Not less: a coupled
- * station's reply takes some 25 ms back through the reader (T21). */
+ * station's reply takes some 25 ms back, as measured through a BSM8. */
 const CORRECT_ABOVE_MS = 30;
 
 /** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
@@ -201,7 +201,7 @@ async function writeOnce(send: CoupledSend, lead: number, now: () => number): Pr
  * no read was quick. A read-back more than CORRECT_ABOVE_MS off is corrected
  * once, when the write and the read were quick and their round trips can
  * explain the error (a station applying the time late, as the BSM8 seemed
- * to in T21). */
+ * to on hardware). */
 async function writeTime(
   send: CoupledSend,
   lead: number,
@@ -230,7 +230,7 @@ async function writeTime(
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
-  // way stays under CORRECT_ABOVE_MS (T21 coupled: some 25 ms). A USB capture
+  // way stays under CORRECT_ABOVE_MS (measured coupled: some 25 ms). A USB capture
   // would show it for the direct station.
   if (
     Math.abs(error) <= CORRECT_ABOVE_MS ||
