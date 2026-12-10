@@ -7,6 +7,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 
 import { proto } from '../constants.ts';
 import { render } from '../siProtocol.ts';
@@ -94,6 +95,28 @@ describe('station clock, direct', () => {
     // Computer time at the midpoint is 13:05:04.385, the station says 13:05:07.500.
     assert.equal(t.offsetMs, 3115);
     assert.equal(t.uncertaintyMs, 10);
+  });
+
+  test('decodes the GET_TIME reply in tests/fixtures/synthetic', async () => {
+    const reply = readFileSync(
+      new URL('../../tests/fixtures/synthetic/get-time-reply.bytes.hex', import.meta.url),
+      'utf-8'
+    )
+      .replace(/#.*$/gm, '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((tok) => parseInt(tok, 16));
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_TIME) return reply;
+      return undefined;
+    });
+
+    const t = await getStationTime(new SiMainStation(transport));
+
+    assert.equal(t.time.getTime(), SAT_PM.getTime());
+    assert.equal(t.weekday, 6);
+    assert.equal(t.stationCode, 31);
   });
 
   test('setStationTime writes weekday, am/pm and sub-seconds', async () => {

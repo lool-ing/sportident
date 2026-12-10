@@ -1,0 +1,4 @@
+# GET_TIME (0xF7) reply from station 31: CN1 CN0, then the clock.
+# 2026-12-12 (yy mm dd = 1A 0C 0C), Saturday pm (0D = weekday 6 << 1 | pm),
+# 3907 s into the half day (0F 43 = 13:05:07), 128/256 s (80 = .500).
+02 F7 09 00 1F 1A 0C 0C 0D 0F 43 80 66 A3 03
