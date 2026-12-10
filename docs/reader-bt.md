@@ -58,7 +58,13 @@ written from the page as read on 2026-10-20, without a reader to test against.
   ComCard? The client keeps the byte as sent.
 - How does the reader answer a readout request when the card is already out,
   or the read fails? The page describes no error reply; the client drops a
-  pending read on card out.
+  pending read on card out, and does not send a queued request once its card
+  is out.
+- Does the reader answer a request with the card now in, whichever card it
+  was sent for? The request names no card, so the client assumes so and uses
+  a reply only if its type is the one it asked for that card. If the reader
+  ever answered a complete request with a minimal reply, a SIAC would not be
+  read.
 - Are the milliseconds derived from the card's 1/256 s? `toRaceResult`
   assumes so when it rounds them back to 1/256 s.
 - What time does a punch with no valid time on the card carry?

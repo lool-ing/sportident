@@ -636,4 +636,26 @@ describe('ReaderBt client', () => {
       [REQUEST, FEEDBACK_OK, REQUEST_SIAC]
     );
   });
+
+  test('a minimal reply to an earlier card’s request is not the SIAC’s read; its complete reply is', async () => {
+    const { link, events, readouts, state, data, flush } = await setup();
+    state(2222222, true);
+    await flush();
+    state(2222222, false);
+    state(8123456, true);
+    await flush();
+    // The earlier request carries no card number: the reader answers it with the SIAC now in.
+    data(readout(8123456));
+    for (const n of notifications(COMPLETE)) data(n);
+    await flush();
+    assert.deepEqual(
+      events.filter(([e]) => e === 'read'),
+      [['read', 8123456]]
+    );
+    assert.equal(readouts[0]!.battery?.batteryMillivolts, 2980);
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, REQUEST_SIAC, FEEDBACK_OK]
+    );
+  });
 });

@@ -44,6 +44,10 @@ export interface ReaderBtEvents {
 
 type Listeners = { [E in keyof ReaderBtEvents]: Set<ReaderBtEvents[E]> };
 
+/** The readout asked for a card: complete for a SIAC, for its battery data. */
+const readoutRequest = (cardNumber: number): number =>
+  isSiacNumber(cardNumber) ? READER_BT_MSG.cardReadoutComplete : READER_BT_MSG.cardReadoutMinimal;
+
 const feedbackMessage = (type: keyof typeof FEEDBACK): Uint8Array =>
   encodeMessage(READER_BT_MSG.feedback, [FEEDBACK[type]]);
 
@@ -52,10 +56,11 @@ const feedbackMessage = (type: keyof typeof FEEDBACK): Uint8Array =>
  * battery data, with the owner data zeroed; minimal otherwise); on its reply, emit
  * cardRead and play the OK feedback (in readout mode the reader plays none
  * itself). A card out before the reply drops the read: a later reply for that
- * card is ignored and gets no feedback. If the same card goes back in before
- * the old reply has come, that reply is used for the new insertion: replies
- * carry no request id, and it holds the same card's data. One read per
- * insertion.
+ * card is ignored and gets no feedback. A request names no card and a reply
+ * carries the number of the card the reader read, so a reply is used only if
+ * its type is the one asked for that card. If the same card goes back in
+ * before the old reply has come, that reply is used for the new insertion:
+ * it holds the same card's data. One read per insertion.
  *
  * With `confirmReads`, the feedback waits until the cardRead listener calls
  * `confirm`, so an app that stores the read first beeps only once it is saved.
@@ -149,17 +154,12 @@ export class ReaderBt {
     this.emit('cardInserted', cardNumber);
     // Not sent once the card is out: the request names no card, so the reader
     // would read the next one.
-    this.send(
-      encodeMessage(
-        isSiacNumber(cardNumber)
-          ? READER_BT_MSG.cardReadoutComplete
-          : READER_BT_MSG.cardReadoutMinimal
-      ),
-      () => this.current === insertion
-    ).catch((err: Error) => {
-      if (this.current === insertion) this.current = undefined;
-      this.emit('error', err);
-    });
+    this.send(encodeMessage(readoutRequest(cardNumber)), () => this.current === insertion).catch(
+      (err: Error) => {
+        if (this.current === insertion) this.current = undefined;
+        this.emit('error', err);
+      }
+    );
   }
 
   private onCardData(bytes: Uint8Array): void {
@@ -176,9 +176,11 @@ export class ReaderBt {
       this.emit('error', err as Error);
       return;
     }
-    // A reply for a card that was pulled, or never requested, is not used.
+    // A reply for a card that was pulled, or never requested, is not used; nor
+    // one of another type: it answers an earlier card's request, read from this card.
     const insertion = this.current;
     if (insertion?.cardNumber !== readout.cardNumber || insertion.read) return;
+    if (splitMessage(result.message).id !== readoutRequest(readout.cardNumber)) return;
     insertion.read = true;
     let sent: Promise<void> | undefined;
     const confirm: ConfirmRead = (type = 'ok') =>
