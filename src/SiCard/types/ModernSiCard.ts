@@ -325,9 +325,15 @@ export abstract class ModernSiCard extends BaseSiCard {
    * Config+ changelog 0.8.14; the same command in MeOS SportIdent.cpp:1430-1443).
    * Reply timeout 1000 ms (Config+ 0.9.0). A NAK or no reply keeps the stored
    * value and the read goes on: a weak battery may not answer (Config+ CONFIG-404).
-   * Block 0 has named the detected card (checkBlock0), so no other card is written. */
+   * The write checks block 0 itself (checkBlock0), so no other card is written,
+   * even if this step runs without the block-0 read before it. */
   private measureBatteryFirst(): Promise<void> {
     if (!this.measureBattery || !this.mainStation) return Promise.resolve();
+    try {
+      this.checkBlock0(this.storage.get('cardNumber')?.value);
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
     return this.mainStation
       .sendMessage(
         { command: proto.cmd.SET_SI8, parameters: [0x7e, 0x05, 0x05, 0x05, 0x05] },

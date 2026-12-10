@@ -13,6 +13,7 @@ import { proto } from '../constants.ts';
 import type { BaseSiCard } from '../SiCard/BaseSiCard.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiCard10 } from '../SiCard/types/SiCard10.ts';
+import { SIAC } from '../SiCard/types/SIAC.ts';
 import { SiMainStation } from './SiMainStation.ts';
 
 import { fixture as siac } from '../../tests/fixtures/upstream/siac-typical.ts';
@@ -189,5 +190,24 @@ describe('SiMainStation: SIAC battery measurement', () => {
     assert.deepEqual(r.log, ['GET p0', MEASURE]);
     assert.deepEqual(r.read, []);
     assert.deepEqual(r.errors, ['card removed during read']);
+  });
+
+  test('block 3 alone, with another card in block 0: no write, an error', async () => {
+    const [detected, inBlock0] = [8_000_123, 8_000_124];
+    const c = new SIAC(detected);
+    c.measureBattery = true;
+    c.storage.splice(0x19, 3, (inBlock0 >> 16) & 0xff, (inBlock0 >> 8) & 0xff, inBlock0 & 0xff);
+    const sent: unknown[] = [];
+    c.mainStation = {
+      sendMessage: (msg) => {
+        sent.push(msg);
+        return Promise.resolve([]);
+      },
+    };
+    await assert.rejects(
+      c.typeSpecificReadBlock3(),
+      new Error(`block 0 is card ${inBlock0}, not the detected ${detected}`)
+    );
+    assert.deepEqual(sent, []);
   });
 });
