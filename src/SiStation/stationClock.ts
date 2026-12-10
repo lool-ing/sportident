@@ -12,7 +12,12 @@
 import { proto } from '../constants.ts';
 import { arr2date, date2arr } from '../siProtocol.ts';
 import type { ISiStation } from './ISiStation.ts';
-import { withCoupledStation, type CoupledReadOptions, type CoupledSend } from './readBackup.ts';
+import {
+  oneAtATime,
+  withCoupledStation,
+  type CoupledReadOptions,
+  type CoupledSend,
+} from './readBackup.ts';
 
 /** A station's clock as read, against this computer's clock. */
 export interface StationTime {
@@ -86,7 +91,8 @@ async function writeTime(
 }
 
 /** Sends to the station in the USB port, after claiming direct mode (as
- * readCards does) so the answer cannot come from a coupled station. */
+ * readCards does) so the answer cannot come from a coupled station. Callers
+ * run inside oneAtATime, so no coupled operation switches the mode between. */
 async function direct(station: ISiStation): Promise<CoupledSend> {
   await station.sendMessage({ command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] });
   return (message) => station.sendMessage(typeof message === 'function' ? message() : message);
@@ -97,7 +103,7 @@ export async function getStationTime(
   station: ISiStation,
   options: ClockOptions = {}
 ): Promise<StationTime> {
-  return readTime(await direct(station), options.now ?? Date.now);
+  return oneAtATime(station, async () => readTime(await direct(station), options.now ?? Date.now));
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
@@ -109,7 +115,7 @@ export async function setStationTime(
 ): Promise<StationTime> {
   const now = options.now ?? Date.now;
   const lead = date.getTime() - now();
-  return writeTime(await direct(station), lead, now);
+  return oneAtATime(station, async () => writeTime(await direct(station), lead, now));
 }
 
 /** Read the clock of a station coupled on top of the one in the USB port

@@ -377,9 +377,25 @@ async function sendWithRetry(
   );
 }
 
+// The reader's direct/remote mode is shared state: one operation that
+// switches it at a time per station.
+const running = new WeakMap<ISiStation, Promise<unknown>>();
+
+/** Runs `fn` once every operation started earlier through here on `station`
+ * has settled, failed or not. */
+export function oneAtATime<T>(station: ISiStation, fn: () => Promise<T>): Promise<T> {
+  const run = (running.get(station) ?? Promise.resolve()).then(fn, fn);
+  running.set(
+    station,
+    run.catch(() => undefined)
+  );
+  return run;
+}
+
 /**
  * Talk to the station INDUCTIVELY COUPLED on top of `station` (a BSMx master,
- * the "mini reader"), per PC Programmer's Guide v5 §2.5:
+ * the "mini reader"), per PC Programmer's Guide v5 §2.5, after any other
+ * operation on the reader started through oneAtATime:
  *   1. SET_MS(P_MS_REMOTE = 0x53) — switch the master into transparent mode so
  *      all subsequent commands are forwarded to the coupled station.
  *   2. `fn(send)`: each command it sends is forwarded with the §2.5 retry loop,
@@ -387,7 +403,15 @@ async function sendWithRetry(
  *   3. SET_MS(P_MS_DIRECT = 0x4D) in a finally — ALWAYS restore the master to
  *      direct mode so the next live card read works, even if `fn` throws.
  */
-export async function withCoupledStation<T>(
+export function withCoupledStation<T>(
+  station: ISiStation,
+  options: CoupledReadOptions,
+  fn: (send: CoupledSend) => Promise<T>
+): Promise<T> {
+  return oneAtATime(station, () => remoteMode(station, options, fn));
+}
+
+async function remoteMode<T>(
   station: ISiStation,
   options: CoupledReadOptions,
   fn: (send: CoupledSend) => Promise<T>

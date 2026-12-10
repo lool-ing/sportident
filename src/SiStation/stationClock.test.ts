@@ -190,6 +190,35 @@ describe('station clock, set', () => {
       );
     }
   });
+
+  test('a direct and a coupled set on one reader run one after the other', async () => {
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+      return undefined;
+    });
+    const station = new SiMainStation(transport);
+
+    await Promise.all([
+      setStationTime(station, SAT_PM),
+      setCoupledStationTime(station, SAT_PM, { sleep: noSleep }),
+    ]);
+
+    const { SET_MS, SET_TIME, GET_TIME } = proto.cmd;
+    assert.deepEqual(
+      transport.sent.map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
+      [
+        proto.P_MS_DIRECT,
+        SET_TIME,
+        GET_TIME,
+        proto.P_MS_REMOTE,
+        SET_TIME,
+        GET_TIME,
+        proto.P_MS_DIRECT,
+      ]
+    );
+  });
 });
 
 describe('station clock, coupled', () => {
