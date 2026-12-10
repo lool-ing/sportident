@@ -29,11 +29,12 @@ export interface StationTime {
   weekday: number;
   /** Code number from the reply (CN1 CN0): tells which station answered. */
   stationCode: number;
-  /** Station minus computer in ms, at the midpoint of the request that read
-   * the clock. Positive: the station is ahead. */
+  /** Station minus computer in ms, when the reply arrived: stations read
+   * their clock as they answer. Positive: the station is ahead. */
   offsetMs: number;
-  /** Half the time from that request's first attempt to its reply (all
-   * attempts, when it was retried): `offsetMs` is good to ± this. */
+  /** The time from that request's first attempt to its reply (all attempts,
+   * when it was retried). The station read its clock somewhere in it, so
+   * `offsetMs` is good to ± this. */
   uncertaintyMs: number;
 }
 
@@ -99,21 +100,20 @@ async function readTime(
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
   let time = halfDayOk ? arr2date(bytes, AS_OF_2099) : undefined;
   if (!time) throw new Error(`station sent no valid time: ${hex(frame)}`);
-  const midpoint = (sentAt + receivedAt) / 2;
   // In the hour repeated when summer time ends, the local time names two
   // instants (arr2date gives the first): take the one nearer the computer's.
   const later = new Date(time.getTime() + 3_600_000);
   if (
     later.getHours() === time.getHours() &&
-    Math.abs(later.getTime() - midpoint) < Math.abs(time.getTime() - midpoint)
+    Math.abs(later.getTime() - receivedAt) < Math.abs(time.getTime() - receivedAt)
   )
     time = later;
   return {
     time,
     weekday: (bytes[3]! >> 1) & 0x07,
     stationCode: (frame[2]! << 8) | frame[3]!,
-    offsetMs: time.getTime() - midpoint,
-    uncertaintyMs: (receivedAt - sentAt) / 2,
+    offsetMs: time.getTime() - receivedAt,
+    uncertaintyMs: receivedAt - sentAt,
   };
 }
 

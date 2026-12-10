@@ -71,7 +71,7 @@ const commands = (t: FakeTransport) => t.sent.map((s) => s.command);
 const noSleep = (): Promise<void> => Promise.resolve();
 
 describe('station clock, direct', () => {
-  test('getStationTime claims direct mode, then decodes GET_TIME against the midpoint', async () => {
+  test('getStationTime claims direct mode, then decodes GET_TIME against the arrival of its reply', async () => {
     let clock = new Date(2026, 11, 12, 13, 5, 4, 375).getTime();
     const transport = new FakeTransport((command, parameters) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
@@ -93,9 +93,9 @@ describe('station clock, direct', () => {
     assert.equal(t.time.getTime(), SAT_PM.getTime());
     assert.equal(t.weekday, 6);
     assert.equal(t.stationCode, 31);
-    // Computer time at the midpoint is 13:05:04.385, the station says 13:05:07.500.
-    assert.equal(t.offsetMs, 3115);
-    assert.equal(t.uncertaintyMs, 10);
+    // The reply arrives at 13:05:04.395, the station says 13:05:07.500.
+    assert.equal(t.offsetMs, 3105);
+    assert.equal(t.uncertaintyMs, 20);
   });
 
   test('decodes the GET_TIME reply in tests/fixtures/synthetic', async () => {
@@ -154,8 +154,8 @@ describe('station clock, direct', () => {
       if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
       if (command === proto.cmd.GET_TIME) {
         clock += 8;
-        // 13:05:07.5390625 (138/256 s): 27 ms ahead of the read-back's midpoint
-        // 13:05:07.512 (the first read took 07.500 to 07.508).
+        // 13:05:07.5390625 (138/256 s): 23 ms ahead of the read-back's arrival
+        // 13:05:07.516 (the first read took 07.500 to 07.508).
         return timeReply(command, [26, 12, 12, 0x0d, 0x0f, 0x43, 138]);
       }
       return undefined;
@@ -169,8 +169,8 @@ describe('station clock, direct', () => {
       proto.cmd.SET_TIME,
       proto.cmd.GET_TIME,
     ]);
-    assert.equal(t.offsetMs, 27);
-    assert.equal(t.uncertaintyMs, 4);
+    assert.equal(t.offsetMs, 23);
+    assert.equal(t.uncertaintyMs, 8);
   });
 
   test('in the hour repeated when summer time ends, takes the instant nearer the computer', async () => {
@@ -502,34 +502,74 @@ describe('station clock, reply length', () => {
   });
 });
 
+/** A station `truth` ms off the computer, behind a link: `to` ms pass before
+ * it acts on a request (reads or sets its clock; time inside the station
+ * counts here), then `back` ms before its reply arrives. */
+function linkedStation(
+  to: (command: number, nth: number) => number,
+  back: (command: number, nth: number) => number
+) {
+  const s = { clock: SAT_PM.getTime(), truth: 0 };
+  const transport = new FakeTransport((command, parameters, nth) => {
+    s.clock += to(command, nth);
+    let reply: Reply;
+    if (command === proto.cmd.SET_MS) reply = msReply(parameters);
+    if (command === proto.cmd.SET_TIME) {
+      s.truth = arr2date(parameters, new Date(Date.UTC(2099, 0)))!.getTime() - s.clock;
+      reply = timeReply(command, parameters);
+    }
+    if (command === proto.cmd.GET_TIME)
+      reply = timeReply(command, date2arr(new Date(s.clock + s.truth)));
+    s.clock += back(command, nth);
+    return reply;
+  });
+  return Object.assign(s, {
+    transport,
+    options: { now: () => s.clock, sleep: noSleep },
+  });
+}
+
 describe('station clock, precision over a slow link', () => {
-  test('80 ms each way: the clock ends within one 1/256 s step, and the read-back says so', async () => {
+  // Stations read their clock as they answer (T21: reads of one clock agree
+  // against the reply's arrival, not against the request).
+  test('a station that takes 125 ms to answer is not shown half of it off', async () => {
+    const s = linkedStation(
+      () => 125,
+      () => 4
+    );
+    const t = await getStationTime(new SiMainStation(s.transport), s.options);
+    // 1/256 s is the finest the station keeps, and the reply takes 4 ms.
+    assert.ok(Math.abs(t.offsetMs - s.truth) <= 8, `shown ${t.offsetMs} ms off`);
+    assert.equal(t.uncertaintyMs, 129);
+  });
+
+  test('the offset holds within its uncertainty whichever leg is slow', async () => {
+    for (const [to, back] of [
+      [125, 4],
+      [4, 125],
+      [2000, 0],
+      [0, 2000],
+    ] as const) {
+      const s = linkedStation(
+        () => to,
+        () => back
+      );
+      const t = await getStationTime(new SiMainStation(s.transport), s.options);
+      assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, `${to}/${back}: ${t.offsetMs}`);
+    }
+  });
+
+  test('a station that sets its clock on arrival, slow way back: within a step', async () => {
+    // Like the coupled unit in T21: the request takes 40 ms, the station 20 ms
+    // to read its clock, the reply 20 ms back through the reader.
     for (const set of [setStationTime, setCoupledStationTime]) {
-      let clock = SAT_PM.getTime();
-      let truth = -5_000; // station minus computer: 5 s behind to start with
-      const transport = new FakeTransport((command, parameters) => {
-        clock += 80; // the request's way; the station acts on arrival
-        let reply: Reply;
-        if (command === proto.cmd.SET_MS) reply = msReply(parameters);
-        if (command === proto.cmd.SET_TIME) {
-          truth = arr2date(parameters, new Date(Date.UTC(2099, 0)))!.getTime() - clock;
-          reply = timeReply(command, parameters);
-        }
-        if (command === proto.cmd.GET_TIME)
-          reply = timeReply(command, date2arr(new Date(clock + truth)));
-        clock += 80; // the reply's way
-        return reply;
-      });
-
-      const t = await set(new SiMainStation(transport), new Date(clock), {
-        now: () => clock,
-        sleep: noSleep,
-      });
-
-      // 1/256 s is the finest the station takes; the encoding floors to it.
-      assert.ok(Math.abs(truth) <= 4, `${set.name}: the station is left ${truth} ms off`);
-      assert.equal(t.uncertaintyMs, 80, set.name);
-      assert.ok(Math.abs(t.offsetMs - truth) <= t.uncertaintyMs, set.name);
+      const s = linkedStation(
+        (c) => (c === proto.cmd.GET_TIME ? 60 : 40),
+        (c) => (c === proto.cmd.SET_TIME ? 40 : 20)
+      );
+      const t = await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
+      assert.ok(Math.abs(s.truth) <= 4, `${set.name}: the station is left ${s.truth} ms off`);
+      assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
     }
   });
 });
@@ -637,8 +677,8 @@ describe('station clock, coupled', () => {
       now: () => clock,
     });
 
-    assert.equal(t.uncertaintyMs, 610);
-    assert.equal(t.offsetMs, -610);
+    assert.equal(t.uncertaintyMs, 1220);
+    assert.equal(t.offsetMs, -1220);
   });
 
   test('a retried SET_TIME carries the time of its own attempt, not a stale one', async () => {

@@ -75,8 +75,9 @@ Other entry points, all exported from the package root:
 - `getStationTime(station)` and `setStationTime(station, date)` read and
   set the clock of the station in the USB port; `getCoupledStationTime`
   and `setCoupledStationTime` do it through a coupled station. Both
-  return the station's time and its offset from the computer, read back
-  after a set. Not yet tested on hardware. A coupled call (this one or
+  return the station's time and its offset from the computer when the
+  reply arrived (stations read their clock as they answer), good to ±
+  the round trip; a set reads it back. Not yet tested on hardware. A coupled call (this one or
   `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
   afterwards throws `ReaderModeUnknownError`: its `operation` holds the
   result (the clock may be set) or the error, its `cause` the reason.
