@@ -165,6 +165,25 @@ describe('SiMainStation: SIAC battery measurement', () => {
     }
   });
 
+  test('with confirmReads: measure before block 3, cardRead before the ACK, one ACK on confirm', async () => {
+    const fake = new FakeStation('reply', card);
+    const station = new SiMainStation(fake, { measureSiacBattery: true, confirmReads: true });
+    const read = new Promise<{ c: BaseSiCard; confirm: () => Promise<void> }>((resolve) =>
+      station.on('cardRead', (c, confirm) => resolve({ c, confirm }))
+    );
+    fake.inject(detect(card));
+    const { c, confirm } = await read;
+    assert.deepEqual(fake.log.slice(0, 3), ['GET p0', MEASURE, 'GET p3']);
+    assert.equal(battery(c), 1900 + 12 * 90);
+    assert.ok(!fake.log.includes('ACK'));
+    await confirm();
+    assert.deepEqual(
+      fake.log.filter((l) => l === 'ACK'),
+      ['ACK']
+    );
+    await station.close();
+  });
+
   test('card pulled after the measurement: nothing more is sent, no ACK', async () => {
     const r = await run('pull', { measureSiacBattery: true });
     assert.deepEqual(r.log, ['GET p0', MEASURE]);
