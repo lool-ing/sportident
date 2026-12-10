@@ -31,7 +31,8 @@ export interface StationTime {
   /** Station minus computer in ms, at the midpoint of the request that read
    * the clock. Positive: the station is ahead. */
   offsetMs: number;
-  /** Half that request's round trip: `offsetMs` is good to ± this. */
+  /** Half the time from that request's first attempt to its reply (all
+   * attempts, when it was retried): `offsetMs` is good to ± this. */
   uncertaintyMs: number;
 }
 
