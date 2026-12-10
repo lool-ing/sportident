@@ -3,14 +3,14 @@
 //
 // `lool-station-clock`: show a SPORTident station's clock against this
 // computer's, or set it from this computer. `--coupled` talks to a station
-// lying on the reader in the USB port. It never runs the readout handshake:
-// the station's mode and settings stay as they are.
+// lying on the reader in the USB port. It never runs the readout handshake
+// and reads no cards: the station's mode and settings stay as they are.
 
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
 import { SerialTransport } from '../transport/SerialTransport.ts';
-import { SiMainStation } from '../SiStation/SiMainStation.ts';
+import { SiTargetMultiplexer } from '../SiStation/SiTargetMultiplexer.ts';
 import {
   getCoupledStationTime,
   getStationTime,
@@ -97,7 +97,8 @@ const main = async (): Promise<void> => {
   const opts = parseClockArgs(process.argv.slice(2));
   const transport = new SerialTransport({ path: opts.serial, baudRate: 38400 });
   transport.on('error', (err: Error) => emitDiagnostic(`serial error: ${err.message}`));
-  const station = new SiMainStation(transport);
+  // Commands only: a SiMainStation would read (and ACK) a card put in meanwhile.
+  const station = new SiTargetMultiplexer(transport);
   await transport.open();
   try {
     let t: StationTime;
