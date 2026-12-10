@@ -65,13 +65,22 @@ async function readTime(
   const receivedAt = now();
   // Frame: [cmd, len, CN1, CN0, 7 time bytes].
   const bytes = frame.slice(4, 11);
-  const time = bytes.length === 7 ? arr2date(bytes, AS_OF_2099) : undefined;
+  let time = bytes.length === 7 ? arr2date(bytes, AS_OF_2099) : undefined;
   if (!time) throw new Error(`station sent no valid time: ${hex(bytes)}`);
+  const midpoint = (sentAt + receivedAt) / 2;
+  // In the hour repeated when summer time ends, the local time names two
+  // instants (arr2date gives the first): take the one nearer the computer's.
+  const later = new Date(time.getTime() + 3_600_000);
+  if (
+    later.getHours() === time.getHours() &&
+    Math.abs(later.getTime() - midpoint) < Math.abs(time.getTime() - midpoint)
+  )
+    time = later;
   return {
     time,
     weekday: (bytes[3]! >> 1) & 0x07,
     stationCode: (frame[2]! << 8) | frame[3]!,
-    offsetMs: time.getTime() - (sentAt + receivedAt) / 2,
+    offsetMs: time.getTime() - midpoint,
     uncertaintyMs: (receivedAt - sentAt) / 2,
   };
 }

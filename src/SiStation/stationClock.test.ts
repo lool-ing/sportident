@@ -147,6 +147,27 @@ describe('station clock, direct', () => {
     assert.equal(t.uncertaintyMs, 4);
   });
 
+  test('in the hour repeated when summer time ends, takes the instant nearer the computer', async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'Europe/Stockholm';
+    try {
+      // 02:30 on 2026-10-25 comes twice; the computer is at the second (CET).
+      const clock = Date.UTC(2026, 9, 25, 1, 30);
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        // Sunday am, 2 h 30 min = 9000 s = 0x2328.
+        if (command === proto.cmd.GET_TIME)
+          return timeReply(command, [26, 10, 25, 0, 0x23, 0x28, 0]);
+        return undefined;
+      });
+      const t = await getStationTime(new SiMainStation(transport), { now: () => clock });
+      assert.equal(t.offsetMs, 0);
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
+
   test('reads a two-digit year as 20yy and rejects an impossible date', async () => {
     const station = (time: number[]) =>
       new SiMainStation(
