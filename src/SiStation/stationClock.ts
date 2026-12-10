@@ -49,17 +49,19 @@ const AS_OF_2099 = new Date(Date.UTC(2099, 11, 31));
 const hex = (bytes: number[]): string =>
   bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
 
-/** GET_TIME, timed from the attempt that got the reply. */
+/** GET_TIME, timed from its first attempt: a late reply to an earlier
+ * attempt can be taken for a retry's (replies match on the command only). */
 async function readTime(
   send: CoupledSend,
   now: () => number,
   asleepOnExhaustion = false
 ): Promise<StationTime> {
-  let sentAt = 0;
+  let sentAt: number | undefined;
   const [frame = []] = await send(() => {
-    sentAt = now();
+    sentAt ??= now();
     return { command: proto.cmd.GET_TIME, parameters: [] };
   }, asleepOnExhaustion);
+  sentAt ??= now();
   const receivedAt = now();
   // Frame: [cmd, len, CN1, CN0, 7 time bytes].
   const bytes = frame.slice(4, 11);

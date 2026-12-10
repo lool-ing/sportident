@@ -241,6 +241,28 @@ describe('station clock, coupled', () => {
     assert.equal(t.time.getTime(), SAT_PM.getTime());
   });
 
+  test('a retried GET_TIME is timed from its first attempt', async () => {
+    // A late reply to the first attempt can be taken for the retry's (the
+    // multiplexer matches the command only), so the window covers both.
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_TIME) {
+        clock += nth === 0 ? 1200 : 20;
+        return nth === 0 ? 'nak' : timeReply(command, SAT_PM_BYTES);
+      }
+      return undefined;
+    });
+
+    const t = await getCoupledStationTime(new SiMainStation(transport), {
+      sleep: noSleep,
+      now: () => clock,
+    });
+
+    assert.equal(t.uncertaintyMs, 610);
+    assert.equal(t.offsetMs, -610);
+  });
+
   test('a retried SET_TIME carries the time of its own attempt, not a stale one', async () => {
     let clock = SAT_PM.getTime();
     const transport = new FakeTransport((command, parameters, nth) => {
