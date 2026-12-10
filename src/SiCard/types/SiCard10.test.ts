@@ -81,7 +81,7 @@ describe('SiCard10 decoder — upstream fixture', () => {
   test('4) multi-page chain: typeSpecificRead issues GET_SI8 [0x04] AND [0x05] for >32 punches', async () => {
     // Drive ModernSiCard.typeSpecificRead via a recording mock station that returns
     // pages from the >32-punches fixture (page 0 carries punchCount=64).
-    const card = new SiCard10(0);
+    const card = new SiCard10(si10many.cardData.cardNumber as number);
     const recorded: { command: number; parameters: number[] }[] = [];
     const bytesPerPage = 128;
     card.mainStation = {

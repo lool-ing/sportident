@@ -31,6 +31,8 @@
 //   - Block 3 (page 3) is read on SIAC (static readsBlock3) for battery voltage and
 //     hardware/software version.
 //   - SIAC battery date from block 3 (page 0x6F, 0x1bc-0x1be), "YYYY-MM-DD" or unknown.
+//   - The read fails when block 0 names another card than the detected one
+//     (checkBlock0).
 // See NOTICE.md for cumulative attribution.
 
 import { proto } from '../../constants.ts';
@@ -305,6 +307,7 @@ export abstract class ModernSiCard extends BaseSiCard {
   typeSpecificReadBasic(): Promise<void> {
     return this.typeSpecificGetPage(0).then((page0) => {
       this.storage.splice(bytesPerPage * 0, bytesPerPage, ...page0);
+      this.checkBlock0(this.storage.get('cardNumber')?.value);
     });
   }
 
@@ -322,16 +325,9 @@ export abstract class ModernSiCard extends BaseSiCard {
    * Config+ changelog 0.8.14; the same command in MeOS SportIdent.cpp:1430-1443).
    * Reply timeout 1000 ms (Config+ 0.9.0). A NAK or no reply keeps the stored
    * value and the read goes on: a weak battery may not answer (Config+ CONFIG-404).
-   * If block 0 names another card than the detected one, that card took its place:
-   * the read fails, with no write. */
+   * Block 0 has named the detected card (checkBlock0), so no other card is written. */
   private measureBatteryFirst(): Promise<void> {
     if (!this.measureBattery || !this.mainStation) return Promise.resolve();
-    const inBlock0 = this.storage.get('cardNumber')?.value;
-    if (inBlock0 !== this.cardNumber) {
-      return Promise.reject(
-        new Error(`block 0 is card ${inBlock0}, not the detected ${this.cardNumber}`)
-      );
-    }
     return this.mainStation
       .sendMessage(
         { command: proto.cmd.SET_SI8, parameters: [0x7e, 0x05, 0x05, 0x05, 0x05] },

@@ -18,6 +18,8 @@ import { SIAC } from './SIAC.ts';
 import { SiCard10 } from './SiCard10.ts';
 
 const BYTES_PER_PAGE = 128;
+/** The card number in an erased block 0: a live read is of that card. */
+const ERASED = 0xeeeeee;
 const START = 0x0c;
 const FINISH = 0x10;
 const START_R = 0x1d8;
@@ -38,7 +40,7 @@ function setRecord(mem: number[], offset: number, ptd: number, cn: number, sec: 
 }
 
 async function read(Card: new (n: number) => SIAC | SiCard10, mem: number[]) {
-  const card = new Card(0);
+  const card = new Card(ERASED);
   card.mainStation = {
     sendMessage: async (msg: SiMessage) => {
       if (msg.mode !== undefined) return [];

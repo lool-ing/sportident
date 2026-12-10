@@ -23,6 +23,8 @@ import { SiCard8 } from './SiCard8.ts';
 import { SiCard9 } from './SiCard9.ts';
 
 const BYTES_PER_PAGE = 128;
+/** The card number in an erased block 0: a live read is of that card. */
+const ERASED = 0xeeeeee;
 
 const CARDS = [
   // name, class, memory size, card holder bytes at 0x20, first punch offset
@@ -58,7 +60,7 @@ describe('live read == full-memory decode (block 1 is fetched whenever it matter
 
         const full = new Card(0);
         full.decodeFromStorage(mem);
-        const live = new Card(0);
+        const live = new Card(ERASED);
         live.mainStation = {
           sendMessage: async (msg: SiMessage) => {
             if (msg.mode !== undefined) return [];

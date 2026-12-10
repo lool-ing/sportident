@@ -1,0 +1,119 @@
+// Authored for lool. Not ported from upstream.
+// Another card swapped in between the detection and block 0: the read fails
+// after block 0, with no cardRead, no further request and no ACK, for every
+// card type, with or without measureSiacBattery and confirmReads. A fake
+// station answers each read request from an erased image that holds only the
+// other card's number. Card numbers are synthetic.
+
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+
+import { render } from '../siProtocol.ts';
+import { proto } from '../constants.ts';
+import type { ISerialTransport } from '../transport/ISerialTransport.ts';
+import { SiMainStation } from './SiMainStation.ts';
+
+const frame = (command: number, parameters: number[]): number[] => render({ command, parameters });
+const num = (n: number): number[] => [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+
+interface Kind {
+  name: string;
+  detected: number;
+  inBlock0: number;
+  det: number;
+  /** Where block 0 keeps the card number, in that kind's byte order. */
+  put: (image: number[], n: number) => void;
+  first: string;
+}
+
+const at = (offset: number) => (image: number[], n: number) => image.splice(offset, 3, ...num(n));
+const modern = (name: string, detected: number): Kind => ({
+  name,
+  detected,
+  inBlock0: detected + 1,
+  det: proto.cmd.SI8_DET,
+  put: at(0x19),
+  first: 'GET p0',
+});
+
+const KINDS: Kind[] = [
+  modern('SI-Card 10', 7_000_123),
+  modern('SI-Card 11', 9_000_123),
+  modern('SIAC', 8_000_123),
+];
+
+class FakeStation extends EventEmitter implements ISerialTransport {
+  log: string[] = [];
+  private readonly image = new Array<number>(1024).fill(0xee);
+  constructor(kind: Kind) {
+    super();
+    kind.put(this.image, kind.inBlock0);
+  }
+  open(): Promise<void> {
+    return Promise.resolve();
+  }
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+  inject(bytes: number[]): void {
+    setImmediate(() => this.emit('data', bytes));
+  }
+  private block(b: number): number[] {
+    return this.image.slice(b * 128, b * 128 + 128);
+  }
+  send(bytes: number[]): Promise<void> {
+    const [command, b] = [bytes[2], bytes[4]!];
+    if (bytes.length === 1 && bytes[0] === proto.ACK) this.log.push('ACK');
+    else if (command === proto.cmd.GET_SI8) {
+      this.log.push(`GET p${b}`);
+      this.inject(frame(command, [0x00, 0x0a, b, ...this.block(b)]));
+    } else this.log.push(`other ${command}`);
+    return Promise.resolve();
+  }
+}
+
+const run = async (
+  kind: Kind,
+  opts: { measureSiacBattery?: boolean; confirmReads?: boolean } = {}
+) => {
+  const fake = new FakeStation(kind);
+  const station = new SiMainStation(fake, opts);
+  const read: number[] = [];
+  const errors: string[] = [];
+  station.on('cardRead', (c: { cardNumber: number }) => read.push(c.cardNumber));
+  station.on('error', (e: Error) => errors.push(e.message));
+  fake.inject(
+    frame(kind.det, [0, 0, kind.det === proto.cmd.SI8_DET ? 0x0f : 0, ...num(kind.detected)])
+  );
+  await new Promise((r) => setTimeout(r, 150));
+  await station.close();
+  return { read, errors, log: fake.log };
+};
+
+const assertFailed = (kind: Kind, r: Awaited<ReturnType<typeof run>>): void => {
+  assert.deepEqual(r.read, []);
+  assert.deepEqual(r.errors, [
+    `block 0 is card ${kind.inBlock0}, not the detected ${kind.detected}`,
+  ]);
+  assert.deepEqual(r.log, [kind.first]);
+};
+
+describe('SiMainStation: another card answers block 0', () => {
+  for (const kind of KINDS) {
+    test(`${kind.name}: the read fails, no cardRead, no more pages, no ACK`, async () => {
+      assertFailed(kind, await run(kind));
+    });
+  }
+
+  const siac = KINDS.find((k) => k.name === 'SIAC')!;
+  for (const opts of [
+    { measureSiacBattery: true },
+    { confirmReads: true },
+    { measureSiacBattery: true, confirmReads: true },
+  ]) {
+    test(`SIAC with ${Object.keys(opts).join(' and ')}: the same`, async () => {
+      assertFailed(siac, await run(siac, opts));
+    });
+  }
+});

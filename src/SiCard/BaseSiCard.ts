@@ -17,6 +17,8 @@
 //   - `confirm()` (ACK reply) removed; the readout-side transport handles this.
 //   - Subclasses implement `decodeFromStorage(bytes)`, which bypasses the
 //     mainStation so fixture replay and `decodeRawPages` need no mock station.
+//   - `checkBlock0`: a read fails when block 0 names another card than the
+//     detected one.
 // See NOTICE.md for cumulative attribution.
 
 import { proto } from '../constants.ts';
@@ -155,6 +157,15 @@ export abstract class BaseSiCard {
   }
 
   abstract typeSpecificRead(): Promise<void>;
+
+  /** Call right after block 0 is read: if it names another card than the
+   * detected one, that card took its place, and the read fails before it is
+   * read on, reported or ACKed as the detected card. */
+  protected checkBlock0(inBlock0: number | undefined): void {
+    if (inBlock0 !== this.cardNumber) {
+      throw new Error(`block 0 is card ${inBlock0}, not the detected ${this.cardNumber}`);
+    }
+  }
 
   toDict(): IRaceResultData {
     return this.raceResult;

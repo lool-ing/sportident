@@ -22,6 +22,8 @@ import { SiCard8 } from './SiCard8.ts';
 import { SiCard9 } from './SiCard9.ts';
 
 const BYTES_PER_PAGE = 128;
+/** The card number in an erased block 0: a live read is of that card. */
+const ERASED = 0xeeeeee;
 const FINISH = 0x10;
 const START = 0x0c;
 const CHECK = 0x08;
@@ -52,7 +54,7 @@ async function read(
   Card: new (n: number) => AnyCard,
   mem: number[]
 ): Promise<{ card: AnyCard; pages: number[] }> {
-  const card = new Card(0);
+  const card = new Card(ERASED);
   const pages: number[] = [];
   card.mainStation = {
     sendMessage: async (msg: SiMessage) => {
