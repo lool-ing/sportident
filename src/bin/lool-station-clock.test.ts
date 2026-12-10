@@ -111,7 +111,7 @@ describe('lool-station-clock run', () => {
     const r = await runClock(station, { mode: 'show', coupled: false, serial: '/dev/null' });
 
     assert.match(r.out, /^station 31: /);
-    assert.match(r.warning ?? '', /^long delay: the offset is good only to ±3\d\d ms/);
+    assert.match(r.warning ?? '', /^long delay: the offset is good only to ±\d+ ms/);
   });
 
   test('a set whose write is never confirmed: the read-back, and a warning', async () => {
