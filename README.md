@@ -80,6 +80,10 @@ Other entry points, all exported from the package root:
   `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
   afterwards throws `ReaderModeUnknownError`: its `operation` holds the
   result (the clock may be set) or the error, its `cause` the reason.
+  A set the station never confirms throws `ClockWriteUnknownError` with the
+  clock read back afterwards (`readBack`), when that works: the station
+  may have set its clock and lost the reply. A coupled set reads the clock
+  first, so `CoupledStationAsleepError` means nothing was written.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 
@@ -189,7 +193,8 @@ card.
   finish unit lying on the reader (wake it with a card first), and
   `--serial <path>` picks the port (or `LOOL_DEVICE`). It leaves the
   station's mode and settings alone. The station keeps local time. Exit
-  code 2: done, but the reader did not confirm direct mode afterwards.
+  code 2: done, but not all of it confirmed (the set, or the reader's
+  direct mode afterwards); the warning says which.
 
 All three print `--help`.
 

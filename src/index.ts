@@ -113,6 +113,7 @@ export type { BackupRecord, CoupledOutcome, CoupledReadOptions } from './SiStati
 
 // --- Station clock (GET_TIME / SET_TIME, direct or coupled) --------------------
 export {
+  ClockWriteUnknownError,
   getStationTime,
   setStationTime,
   getCoupledStationTime,

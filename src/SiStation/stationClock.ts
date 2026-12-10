@@ -44,6 +44,27 @@ export interface ClockOptions {
 
 export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
 
+/**
+ * SET_TIME was never confirmed, so whether the clock changed is unknown: a
+ * station can apply a write and lose the reply. `readBack` is the station's
+ * clock read afterwards, when that worked; `cause` is why the write failed.
+ */
+export class ClockWriteUnknownError extends Error {
+  readonly readBack: StationTime | undefined;
+  constructor(cause: unknown, readBack: StationTime | undefined) {
+    super(
+      `the station did not confirm SET_TIME, so its clock may or may not be set ` +
+        `(${cause instanceof Error ? cause.message : String(cause)}); ` +
+        (readBack
+          ? `read back afterwards: ${(readBack.offsetMs / 1000).toFixed(3)} s from the computer`
+          : 'reading it back failed too'),
+      { cause }
+    );
+    this.name = 'ClockWriteUnknownError';
+    this.readBack = readBack;
+  }
+}
+
 // arr2date takes the century that puts the year at or before `asOf`; with
 // 2099 a station clock set ahead reads 20yy, not 19yy.
 const AS_OF_2099 = new Date(Date.UTC(2099, 11, 31));
@@ -101,17 +122,19 @@ function leadOf(date: Date, now: () => number): number {
 
 /** SET_TIME, then read the clock back. `lead` is the time to set minus the
  * computer's clock, taken at the public call: each attempt sends now + lead,
- * so neither the mode switch nor a retry makes the time stale. */
-async function writeTime(
-  send: CoupledSend,
-  lead: number,
-  now: () => number,
-  asleepOnExhaustion = false
-): Promise<StationTime> {
-  await send(
-    () => ({ command: proto.cmd.SET_TIME, parameters: date2arr(new Date(now() + lead)) }),
-    asleepOnExhaustion
-  );
+ * so neither the mode switch nor a retry makes the time stale. A write never
+ * confirmed throws ClockWriteUnknownError, with a read-back if one works. */
+async function writeTime(send: CoupledSend, lead: number, now: () => number): Promise<StationTime> {
+  try {
+    await send(() => ({
+      command: proto.cmd.SET_TIME,
+      parameters: date2arr(new Date(now() + lead)),
+    }));
+  } catch (writeError) {
+    // The station may have set its clock and lost the reply: read it back.
+    const readBack = await readTime(send, now).catch(() => undefined);
+    throw new ClockWriteUnknownError(writeError, readBack);
+  }
   return readTime(send, now);
 }
 
@@ -160,7 +183,9 @@ export async function getCoupledStationTime(
 }
 
 /** Set the clock of a coupled station to `date`, read it back and return its
- * offset from this computer. Like getCoupledStationTime otherwise. */
+ * offset from this computer. Reads the clock first, so an asleep station
+ * (CoupledStationAsleepError) gets no write; a write never confirmed after
+ * that throws ClockWriteUnknownError. Like getCoupledStationTime otherwise. */
 export async function setCoupledStationTime(
   station: ISiStation,
   date: Date,
@@ -168,5 +193,9 @@ export async function setCoupledStationTime(
 ): Promise<StationTime> {
   const now = options.now ?? Date.now;
   const lead = leadOf(date, now);
-  return withCoupledStation(station, options, (send) => writeTime(send, lead, now, true));
+  return withCoupledStation(station, options, async (send) => {
+    // Contact first: no reply then means asleep, before anything is written.
+    await readTime(send, now, true);
+    return writeTime(send, lead, now);
+  });
 }

@@ -12,6 +12,7 @@ import { realpathSync } from 'node:fs';
 import { SerialTransport } from '../transport/SerialTransport.ts';
 import { SiTargetMultiplexer } from '../SiStation/SiTargetMultiplexer.ts';
 import {
+  ClockWriteUnknownError,
   getCoupledStationTime,
   getStationTime,
   setCoupledStationTime,
@@ -50,7 +51,9 @@ The station keeps local time: check this computer's clock and time zone first.
 Exit codes:
   0   Done.
   1   Failed.
-  2   Done, but the reader did not confirm direct mode afterwards: run --show.
+  2   Done, but not all of it confirmed: see the warning. Either the station
+      did not confirm the set (its clock is read back), or the reader did
+      not confirm direct mode afterwards (run --show).
 `;
 
 export const parseClockArgs = (argv: string[]): ClockCliOpts => {
@@ -100,8 +103,8 @@ export const formatClock = (t: StationTime): string => {
   );
 };
 
-/** Shows or sets the clock. `warning` when that was done but the reader's
- * direct mode is not confirmed afterwards. */
+/** Shows or sets the clock. `warning` when that was done but not all of it
+ * confirmed: the write (with a read-back), or the reader's direct mode. */
 export const runClock = async (
   station: ISiStation,
   opts: ClockCliOpts
@@ -117,6 +120,12 @@ export const runClock = async (
   try {
     return { out: head + formatClock(await run()) };
   } catch (err) {
+    if (err instanceof ClockWriteUnknownError && err.readBack) {
+      return {
+        out: 'read back after an unconfirmed set:\n' + formatClock(err.readBack),
+        warning: `${err.message}. Check the offset, or run --set again.`,
+      };
+    }
     if (!(err instanceof ReaderModeUnknownError && err.operation.ok)) throw err;
     return {
       out: head + formatClock(err.operation.value as StationTime),

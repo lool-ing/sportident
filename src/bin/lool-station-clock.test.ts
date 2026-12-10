@@ -94,4 +94,22 @@ describe('lool-station-clock run', () => {
     assert.match(r.out, /^set from this computer's clock, read back:\nstation 2: /);
     assert.match(r.warning ?? '', /direct mode could not be confirmed.*--show/);
   });
+
+  test('a set whose write is never confirmed: the read-back, and a warning', async () => {
+    // Station 31 in the USB port takes SET_TIME but its reply is lost.
+    const station: ISiStation = {
+      sendMessage(m) {
+        if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+        const { command, parameters: p } = m;
+        if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 31, p[0]!]]);
+        if (command === proto.cmd.SET_TIME) return Promise.reject(new Error('no reply'));
+        return Promise.resolve([[command, 9, 0, 31, ...date2arr(new Date())]]);
+      },
+    };
+
+    const r = await runClock(station, { mode: 'set', coupled: false, serial: '/dev/null' });
+
+    assert.match(r.out, /^read back after an unconfirmed set:\nstation 31: /);
+    assert.match(r.warning ?? '', /may or may not be set.*--set again/);
+  });
 });

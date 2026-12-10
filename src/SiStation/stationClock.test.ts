@@ -15,6 +15,7 @@ import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import {
+  ClockWriteUnknownError,
   getCoupledStationTime,
   getStationTime,
   setCoupledStationTime,
@@ -370,10 +371,89 @@ describe('station clock and the readout handshake', () => {
     assert.equal(t.stationCode, 2);
     const { SET_MS, SET_TIME, GET_TIME, GET_SYS_VAL } = proto.cmd;
     assert.deepEqual(
-      transport.sent.slice(0, 6).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
-      [proto.P_MS_REMOTE, SET_TIME, GET_TIME, proto.P_MS_DIRECT, proto.P_MS_DIRECT, GET_SYS_VAL]
+      transport.sent.slice(0, 7).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
+      [
+        proto.P_MS_REMOTE,
+        GET_TIME, // contact first
+        SET_TIME,
+        GET_TIME,
+        proto.P_MS_DIRECT,
+        proto.P_MS_DIRECT,
+        GET_SYS_VAL,
+      ]
     );
     assert.equal(modeAt[GET_SYS_VAL], proto.P_MS_DIRECT);
+  });
+});
+
+describe('station clock, a lost write reply', () => {
+  const fast = { sleep: noSleep, maxRetries: 2, attemptTimeoutMs: 20 };
+  /** A coupled station that keeps `clock` (the 7 time bytes): it applies each
+   * SET_TIME but loses the reply when `dropWrites`; it answers GET_TIME unless
+   * `silent` says so. */
+  const coupled = (o: { dropWrites?: boolean; silent?: () => boolean }) => {
+    let clock = [26, 1, 1, 0x08, 0x00, 0x00, 0]; // 2026-01-01, far off
+    return new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) {
+        clock = parameters;
+        return o.dropWrites ? undefined : timeReply(command, parameters);
+      }
+      if (command === proto.cmd.GET_TIME && !o.silent?.()) return timeReply(command, clock);
+      return undefined;
+    });
+  };
+
+  test('contact first: an asleep station gets no SET_TIME and is reported asleep', async () => {
+    const transport = coupled({ silent: () => true });
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, fast),
+      CoupledStationAsleepError
+    );
+    assert.deepEqual(
+      transport.sent.filter((s) => s.command === proto.cmd.SET_TIME),
+      []
+    );
+  });
+
+  test('the station sets its clock but the reply is lost: unknown write, with the read-back', async () => {
+    let clock = SAT_PM.getTime();
+    const transport = coupled({ dropWrites: true });
+    const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      ...fast,
+      now: () => clock++,
+    }).then(
+      () => assert.fail('resolved although no write was confirmed'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ClockWriteUnknownError, String(err));
+    assert.ok(!(err instanceof CoupledStationAsleepError));
+    // The read-back shows the write took: the clock is within a few ms.
+    assert.ok(
+      err.readBack && Math.abs(err.readBack.offsetMs) < 100,
+      String(err.readBack?.offsetMs)
+    );
+    const { GET_TIME, SET_TIME } = proto.cmd;
+    assert.deepEqual(
+      transport.sent.filter((s) => s.command !== proto.cmd.SET_MS).map((s) => s.command),
+      [GET_TIME, SET_TIME, SET_TIME, GET_TIME]
+    );
+  });
+
+  test('the write reply and the read-back are both lost: unknown write, no read-back', async () => {
+    let reads = 0;
+    const transport = coupled({ dropWrites: true, silent: () => reads++ > 0 });
+    const err: unknown = await setCoupledStationTime(
+      new SiMainStation(transport),
+      SAT_PM,
+      fast
+    ).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ClockWriteUnknownError, String(err));
+    assert.equal(err.readBack, undefined);
+    assert.match(err.message, /may or may not/);
   });
 });
 
@@ -432,6 +512,7 @@ describe('station clock, set', () => {
         SET_TIME,
         GET_TIME,
         proto.P_MS_REMOTE,
+        GET_TIME,
         SET_TIME,
         GET_TIME,
         proto.P_MS_DIRECT,
