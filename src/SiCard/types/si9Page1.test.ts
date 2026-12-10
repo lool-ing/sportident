@@ -12,6 +12,8 @@ import type { SiMessage } from '../../siProtocol.ts';
 import { SiCard9 } from './SiCard9.ts';
 
 const BYTES_PER_PAGE = 128;
+/** The card number in an erased block 0: a live read is of that card. */
+const ERASED = 0xeeeeee;
 
 /** An SI9 image: `n` punches, a filled card holder, and every slot after the
  * count (through page 1) holding an old punch record (codes 200 and up). */
@@ -28,7 +30,7 @@ const image = (n: number): number[] => {
 };
 
 const liveRead = async (mem: number[]): Promise<{ pages: number[]; card: SiCard9 }> => {
-  const card = new SiCard9(0);
+  const card = new SiCard9(ERASED);
   const pages: number[] = [];
   card.mainStation = {
     sendMessage: async (msg: SiMessage) => {

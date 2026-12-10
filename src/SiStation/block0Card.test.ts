@@ -41,6 +41,8 @@ const KINDS: Kind[] = [
   modern('SI-Card 10', 7_000_123),
   modern('SI-Card 11', 9_000_123),
   modern('SIAC', 8_000_123),
+  modern('SI-Card 9', 1_000_123),
+  modern('SI-Card 8', 2_000_123),
 ];
 
 class FakeStation extends EventEmitter implements ISerialTransport {

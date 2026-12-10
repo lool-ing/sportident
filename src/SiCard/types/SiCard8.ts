@@ -14,6 +14,8 @@
 //     here SI6 detection (0xE6) has its own registry, so there's no clash.
 //   - Punch control code via siPunchCode(): PTD bits 6-7 are code bits 8-9 (codes > 255).
 //   - Start/finish/check station codes (CN plus PTD bit 6; lost on a start/finish record with PTD bit 7) read into startCode/finishCode/checkCode.
+//   - Block 0 is read by ModernSiCard.typeSpecificReadBasic, so the read fails
+//     when it names another card than the detected one.
 // See NOTICE.md for cumulative attribution.
 
 import {
@@ -127,9 +129,8 @@ export class SiCard8 extends ModernSiCard {
   }
 
   typeSpecificRead(): Promise<void> {
-    return this.typeSpecificGetPage(0)
-      .then((page0) => {
-        this.storage.splice(bytesPerPage * 0, bytesPerPage, ...page0);
+    return this.typeSpecificReadBasic()
+      .then(() => {
         if (
           (this.storage.get('punchCount')?.value ?? 0) <= punchesPerPage * 0 &&
           !this.needsBlock1()

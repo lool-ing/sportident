@@ -10,6 +10,8 @@
 //     storage blob (pages 0+1 expected for SI9 since max 50 punches in 2 pages).
 //   - Punch control code via siPunchCode(): PTD bits 6-7 are code bits 8-9 (codes > 255).
 //   - Start/finish/check station codes (CN plus PTD bit 6; lost on a start/finish record with PTD bit 7) read into startCode/finishCode/checkCode.
+//   - Block 0 is read by ModernSiCard.typeSpecificReadBasic, so the read fails
+//     when it names another card than the detected one.
 // See NOTICE.md for cumulative attribution.
 
 import {
@@ -125,9 +127,8 @@ export class SiCard9 extends ModernSiCard {
   }
 
   typeSpecificRead(): Promise<void> {
-    return this.typeSpecificGetPage(0)
-      .then((page0) => {
-        this.storage.splice(bytesPerPage * 0, bytesPerPage, ...page0);
+    return this.typeSpecificReadBasic()
+      .then(() => {
         if (
           // Page 1 holds only punches 19-50: with 18 or fewer it has nothing to
           // read (past the count it may hold old records, which are cut anyway).
