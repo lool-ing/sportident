@@ -10,7 +10,7 @@
 // writes that layout. The station keeps local wall-clock time, no time zone.
 
 import { proto } from '../constants.ts';
-import { arr2date, date2arr } from '../siProtocol.ts';
+import { arr2date, date2arr, SI_TIME_CUTOFF } from '../siProtocol.ts';
 import type { ISiStation } from './ISiStation.ts';
 import {
   oneAtATime,
@@ -65,7 +65,9 @@ async function readTime(
   const receivedAt = now();
   // Frame: [cmd, len, CN1, CN0, 7 time bytes].
   const bytes = frame.slice(4, 11);
-  let time = bytes.length === 7 ? arr2date(bytes, AS_OF_2099) : undefined;
+  // arr2date does not check the seconds against the half day.
+  const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
+  let time = halfDayOk ? arr2date(bytes, AS_OF_2099) : undefined;
   if (!time) throw new Error(`station sent no valid time: ${hex(bytes)}`);
   const midpoint = (sentAt + receivedAt) / 2;
   // In the hour repeated when summer time ends, the local time names two

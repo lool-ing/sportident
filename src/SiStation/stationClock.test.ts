@@ -168,7 +168,7 @@ describe('station clock, direct', () => {
     }
   });
 
-  test('reads a two-digit year as 20yy and rejects an impossible date', async () => {
+  test('reads a two-digit year as 20yy and rejects an impossible date or time', async () => {
     const station = (time: number[]) =>
       new SiMainStation(
         new FakeTransport((command, parameters) => {
@@ -185,6 +185,11 @@ describe('station clock, direct', () => {
     await assert.rejects(
       getStationTime(station([26, 0, 12, 0x0d, 0x0f, 0x43, 0])),
       /no valid time.*1a 00 0c 0d 0f 43 00/i
+    );
+    // 0xEEEE s is past the 43200 s of a half day (it is SPORTident's "no time").
+    await assert.rejects(
+      getStationTime(station([26, 12, 12, 0x0c, 0xee, 0xee, 0])),
+      /no valid time/
     );
   });
 });
