@@ -82,8 +82,10 @@ Other entry points, all exported from the package root:
   result (the clock may be set) or the error, its `cause` the reason.
   A set the station never confirms throws `ClockWriteUnknownError` with the
   clock read back afterwards (`readBack`), when that works: the station
-  may have set its clock and lost the reply. A coupled set reads the clock
-  first, so `CoupledStationAsleepError` means nothing was written.
+  may have set its clock and lost the reply. A set reads the clock first:
+  coupled, `CoupledStationAsleepError` then means nothing was written; and
+  the time is sent ahead by half that read's round trip, since the station
+  sets it on arrival.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 

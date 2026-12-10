@@ -80,15 +80,20 @@ const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1
 async function readTime(
   send: CoupledSend,
   now: () => number,
-  asleepOnExhaustion = false
+  asleepOnExhaustion = false,
+  /** Filled with half the round trip of the attempt that got the reply. */
+  timing?: { oneWayMs: number }
 ): Promise<StationTime> {
   let sentAt: number | undefined;
+  let lastSentAt = 0;
   const [frame = []] = await send(() => {
-    sentAt ??= now();
+    lastSentAt = now();
+    sentAt ??= lastSentAt;
     return { command: proto.cmd.GET_TIME, parameters: [] };
   }, asleepOnExhaustion);
   sentAt ??= now();
   const receivedAt = now();
+  if (timing) timing.oneWayMs = (receivedAt - lastSentAt) / 2;
   const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
@@ -122,15 +127,26 @@ function leadOf(date: Date, now: () => number): number {
   return date.getTime() - now();
 }
 
-/** SET_TIME, then read the clock back. `lead` is the time to set minus the
- * computer's clock, taken at the public call: each attempt sends now + lead,
- * so neither the mode switch nor a retry makes the time stale. A write never
- * confirmed throws ClockWriteUnknownError, with a read-back if one works. */
-async function writeTime(send: CoupledSend, lead: number, now: () => number): Promise<StationTime> {
+/** Read the clock, SET_TIME, then read it back. `lead` is the time to set
+ * minus the computer's clock, taken at the public call: each attempt sends
+ * now + lead, so neither the mode switch nor a retry makes the time stale.
+ * The first read finds an asleep station (no reply: asleepOnExhaustion)
+ * before anything is written, and times the link: the station sets the time
+ * on arrival, so it is sent ahead by half the read's round trip, the one-way
+ * delay if both ways take as long. A write never confirmed throws
+ * ClockWriteUnknownError, with a read-back if one works. */
+async function writeTime(
+  send: CoupledSend,
+  lead: number,
+  now: () => number,
+  asleepOnExhaustion = false
+): Promise<StationTime> {
+  const timing = { oneWayMs: 0 };
+  await readTime(send, now, asleepOnExhaustion, timing);
   try {
     const [reply = []] = await send(() => ({
       command: proto.cmd.SET_TIME,
-      parameters: date2arr(new Date(now() + lead)),
+      parameters: date2arr(new Date(now() + lead + timing.oneWayMs)),
     }));
     if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
   } catch (writeError) {
@@ -162,7 +178,9 @@ export async function getStationTime(
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
- * `new Date()`), read it back and return its offset from this computer. */
+ * `new Date()`), read it back and return its offset from this computer.
+ * Reads the clock first to time the link: the time is sent ahead by the
+ * one-way delay. A write never confirmed throws ClockWriteUnknownError. */
 export async function setStationTime(
   station: ISiStation,
   date: Date,
@@ -196,9 +214,5 @@ export async function setCoupledStationTime(
 ): Promise<StationTime> {
   const now = options.now ?? Date.now;
   const lead = leadOf(date, now);
-  return withCoupledStation(station, options, async (send) => {
-    // Contact first: no reply then means asleep, before anything is written.
-    await readTime(send, now, true);
-    return writeTime(send, lead, now);
-  });
+  return withCoupledStation(station, options, (send) => writeTime(send, lead, now, true));
 }

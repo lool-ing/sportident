@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
 import { proto } from '../constants.ts';
-import { render } from '../siProtocol.ts';
+import { arr2date, date2arr, render } from '../siProtocol.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
@@ -154,7 +154,8 @@ describe('station clock, direct', () => {
       if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
       if (command === proto.cmd.GET_TIME) {
         clock += 8;
-        // 13:05:07.5390625 (138/256 s): 35 ms ahead of the midpoint 13:05:07.504.
+        // 13:05:07.5390625 (138/256 s): 27 ms ahead of the read-back's midpoint
+        // 13:05:07.512 (the first read took 07.500 to 07.508).
         return timeReply(command, [26, 12, 12, 0x0d, 0x0f, 0x43, 138]);
       }
       return undefined;
@@ -164,10 +165,11 @@ describe('station clock, direct', () => {
 
     assert.deepEqual(commands(transport), [
       proto.cmd.SET_MS,
+      proto.cmd.GET_TIME,
       proto.cmd.SET_TIME,
       proto.cmd.GET_TIME,
     ]);
-    assert.equal(t.offsetMs, 35);
+    assert.equal(t.offsetMs, 27);
     assert.equal(t.uncertaintyMs, 4);
   });
 
@@ -500,6 +502,38 @@ describe('station clock, reply length', () => {
   });
 });
 
+describe('station clock, precision over a slow link', () => {
+  test('80 ms each way: the clock ends within one 1/256 s step, and the read-back says so', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      let clock = SAT_PM.getTime();
+      let truth = -5_000; // station minus computer: 5 s behind to start with
+      const transport = new FakeTransport((command, parameters) => {
+        clock += 80; // the request's way; the station acts on arrival
+        let reply: Reply;
+        if (command === proto.cmd.SET_MS) reply = msReply(parameters);
+        if (command === proto.cmd.SET_TIME) {
+          truth = arr2date(parameters, new Date(Date.UTC(2099, 0)))!.getTime() - clock;
+          reply = timeReply(command, parameters);
+        }
+        if (command === proto.cmd.GET_TIME)
+          reply = timeReply(command, date2arr(new Date(clock + truth)));
+        clock += 80; // the reply's way
+        return reply;
+      });
+
+      const t = await set(new SiMainStation(transport), new Date(clock), {
+        now: () => clock,
+        sleep: noSleep,
+      });
+
+      // 1/256 s is the finest the station takes; the encoding floors to it.
+      assert.ok(Math.abs(truth) <= 4, `${set.name}: the station is left ${truth} ms off`);
+      assert.equal(t.uncertaintyMs, 80, set.name);
+      assert.ok(Math.abs(t.offsetMs - truth) <= t.uncertaintyMs, set.name);
+    }
+  });
+});
+
 describe('station clock, set', () => {
   test('takes the time to set at the call, before the reader switches mode', async () => {
     for (const set of [setStationTime, setCoupledStationTime]) {
@@ -552,6 +586,7 @@ describe('station clock, set', () => {
       transport.sent.map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
       [
         proto.P_MS_DIRECT,
+        GET_TIME,
         SET_TIME,
         GET_TIME,
         proto.P_MS_REMOTE,
