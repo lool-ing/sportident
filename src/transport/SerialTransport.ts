@@ -29,6 +29,8 @@ interface NodeSerialPortLike extends EventEmitter {
   drain(cb: (err: Error | null) => void): void;
   close(cb: (err: Error | null) => void): void;
   update(opts: { baudRate: number }, cb: (err: Error | null) => void): void;
+  /** The binding's port once open; on Linux and macOS it holds bindings-cpp's fd Poller. */
+  port?: { poller?: EventEmitter };
 }
 
 interface NodeSerialPortCtor {
@@ -48,9 +50,9 @@ export interface SerialTransportOpts {
 }
 
 /**
- * Lazy default — only require `serialport` when no Ctor is injected. Tests
- * always inject a FakeSerialPort, so `serialport` (a native dependency) never
- * loads in CI.
+ * Lazy default — only require `serialport` when no Ctor is injected. Unit
+ * tests inject a FakeSerialPort; only the pty test loads `serialport` (a
+ * native dependency).
  *
  * ESM-safe: this package is `type: "module"` and `exports.import` points at
  * `dist/index.mjs`. A bare `require('serialport')` throws "Dynamic require of
@@ -111,8 +113,20 @@ export class SerialTransport extends EventEmitter implements ISerialTransport {
   open(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       this.port.open((err) => {
-        if (err) reject(err);
-        else resolve();
+        if (err) {
+          reject(err);
+          return;
+        }
+        // Node >= 26.4 no longer runs promise jobs after a native callback that has no
+        // callback scope, and bindings-cpp's poller calls JS that way: the fs.read after
+        // 'readable' waited for the next timer, up to 1 s per reply. An empty immediate
+        // runs them in this loop turn.
+        // shortcut: Linux and macOS only (Windows has no poller), drop once
+        // https://github.com/serialport/bindings-cpp/pull/239 is released.
+        for (const event of ['readable', 'writable', 'disconnect']) {
+          this.port.port?.poller?.on(event, () => setImmediate(() => {}));
+        }
+        resolve();
       });
     });
   }
