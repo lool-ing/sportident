@@ -974,6 +974,8 @@ describe('SiMainStation: confirmReads', () => {
       // @ts-expect-error confirm takes no argument
       void confirm('ok');
     });
+    // @ts-expect-error a cardRead listener gets a card, not a number
+    station.on('cardRead', (n: number) => n.toFixed());
     await station.close();
   });
 

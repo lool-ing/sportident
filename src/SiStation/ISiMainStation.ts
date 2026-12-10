@@ -19,16 +19,18 @@ export interface UnsupportedCard {
   seriesByte?: number;
 }
 
+/** The card events are methods, so a listener for a card subclass still fits. */
 export type SiMainStationEvents = {
-  cardInserted: (card: BaseSiCard) => void;
+  cardInserted(card: BaseSiCard): void;
   /** `confirm` sends the ACK (the station's beep), once; if it rejects (the
    * write failed) it can be called again. With confirmReads the read waits
    * for it, otherwise it is already sent. */
-  cardRead: (card: BaseSiCard, confirm: () => Promise<void>) => void;
+  cardRead(card: BaseSiCard, confirm: () => Promise<void>): void;
   cardRemoved: (cardNumber: number) => void;
   cardUnsupported: (card: UnsupportedCard) => void;
   frameError: (err: FrameError) => void;
   connectionChanged: (state: ConnectionState) => void;
+  error: (err: Error) => void;
 };
 
 export interface ISiMainStation extends ISiStation {

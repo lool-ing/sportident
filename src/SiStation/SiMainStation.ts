@@ -69,8 +69,10 @@ class StaleReplyError extends Error {
 }
 const NAK_RETRY_MS = 500;
 
+// Without EventEmitter's own on/once/off/emit, which take any listener.
 export class SiMainStation
-  extends (EventEmitter as new () => TypedEventEmitter<SiMainStationEvents> & EventEmitter)
+  extends (EventEmitter as new () => TypedEventEmitter<SiMainStationEvents> &
+    Omit<EventEmitter, 'on' | 'once' | 'off' | 'emit'>)
   implements ISiMainStation
 {
   private multiplexer: SiTargetMultiplexer;
