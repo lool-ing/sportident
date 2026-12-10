@@ -147,12 +147,15 @@ export class ReaderBt {
     if (this.current?.cardNumber === cardNumber) return;
     const insertion = (this.current = { cardNumber, read: false });
     this.emit('cardInserted', cardNumber);
+    // Not sent once the card is out: the request names no card, so the reader
+    // would read the next one.
     this.send(
       encodeMessage(
         isSiacNumber(cardNumber)
           ? READER_BT_MSG.cardReadoutComplete
           : READER_BT_MSG.cardReadoutMinimal
-      )
+      ),
+      () => this.current === insertion
     ).catch((err: Error) => {
       if (this.current === insertion) this.current = undefined;
       this.emit('error', err);

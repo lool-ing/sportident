@@ -384,6 +384,7 @@ describe('ReaderBt client', () => {
   test('card out before the reply: the late reply is ignored and gets no feedback', async () => {
     const { link, events, state, data, flush } = await setup();
     state(8123456, true);
+    await flush();
     state(8123456, false);
     for (const n of notifications(COMPLETE)) data(n);
     await flush();
@@ -400,6 +401,7 @@ describe('ReaderBt client', () => {
   test('swap: the old card’s reply is not used for the new card', async () => {
     const { link, events, state, data, flush } = await setup();
     state(1111111, true);
+    await flush();
     state(1111111, false);
     state(2222222, true);
     data(readout(1111111));
@@ -473,8 +475,9 @@ describe('ReaderBt client', () => {
   });
 
   test('confirmReads: a confirm after its card is out plays nothing, so the next card hears no beep', async () => {
-    const { link, confirms, state, data } = await setup({ confirmReads: true });
+    const { link, confirms, state, data, flush } = await setup({ confirmReads: true });
     state(1111111, true);
+    await flush();
     data(readout(1111111));
     state(1111111, false);
     state(2222222, true);
@@ -504,8 +507,9 @@ describe('ReaderBt client', () => {
   });
 
   test('confirmReads: a confirm after a dropped connection plays nothing', async () => {
-    const { link, confirms, state, data } = await setup({ confirmReads: true });
+    const { link, confirms, state, data, flush } = await setup({ confirmReads: true });
     state(1111111, true);
+    await flush();
     data(readout(1111111));
     link.dropConnection();
     await confirms[0]!();
@@ -577,6 +581,7 @@ describe('ReaderBt client', () => {
     const { link, events, state, data, flush } = await setup();
     const first = link.holdNextWrite();
     state(1111111, true);
+    await flush();
     state(1111111, false);
     state(1111111, true);
     await flush();
@@ -610,6 +615,25 @@ describe('ReaderBt client', () => {
     assert.deepEqual(
       link.writes.map((w) => w.bytes),
       [REQUEST, FEEDBACK_OK, REQUEST]
+    );
+  });
+
+  test('a queued request is not sent once its card is out: the reader would read the next card', async () => {
+    const { link, state, data, flush } = await setup();
+    state(1111111, true);
+    await flush();
+    const feedback = link.holdNextWrite();
+    data(readout(1111111));
+    await flush();
+    state(1111111, false);
+    state(2222222, true);
+    state(2222222, false);
+    state(8123456, true);
+    feedback.resolve();
+    await flush();
+    assert.deepEqual(
+      link.writes.map((w) => w.bytes),
+      [REQUEST, FEEDBACK_OK, REQUEST_SIAC]
     );
   });
 });
