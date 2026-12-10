@@ -12,6 +12,8 @@
 //   - `decodeFromStorage(bytes)` like the other card types.
 //   - Punch control code via siPunchCode(): PTD bits 6-7 are code bits 8-9 (codes > 255).
 //   - Start/finish/check station codes (CN plus PTD bit 6) read into startCode/finishCode/checkCode.
+//   - The read fails when block 0 names another card than the detected one
+//     (checkBlock0).
 // See NOTICE.md for cumulative attribution.
 
 import { proto } from '../../constants.ts';
@@ -134,6 +136,7 @@ export class SiCard6 extends BaseSiCard {
 
   async typeSpecificRead(): Promise<void> {
     this.storage.splice(0, bytesPerPage, ...(await this.getBlock(0)));
+    this.checkBlock0(this.storage.get('cardNumber')?.value);
     const punchCount = this.storage.get('punchCount')?.value ?? 0;
     if (punchCount > 0) {
       this.storage.splice(bytesPerPage * 6, bytesPerPage, ...(await this.getBlock(6)));

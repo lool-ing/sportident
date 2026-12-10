@@ -43,6 +43,23 @@ const KINDS: Kind[] = [
   modern('SIAC', 8_000_123),
   modern('SI-Card 9', 1_000_123),
   modern('SI-Card 8', 2_000_123),
+  {
+    name: 'SI-Card 6',
+    detected: 600_123,
+    inBlock0: 600_124,
+    det: proto.cmd.SI6_DET,
+    put: at(0x0b),
+    first: 'GET b0',
+  },
+  {
+    // Below 65536 the series byte is 0, so the detection's bytes are num(n).
+    name: 'SI-Card 5',
+    detected: 12_345,
+    inBlock0: 12_346,
+    det: proto.cmd.SI5_DET,
+    put: (image, n) => image.splice(0x04, 3, (n >> 8) & 0xff, n & 0xff, 0),
+    first: 'GET si5',
+  },
 ];
 
 class FakeStation extends EventEmitter implements ISerialTransport {
@@ -70,6 +87,12 @@ class FakeStation extends EventEmitter implements ISerialTransport {
     else if (command === proto.cmd.GET_SI8) {
       this.log.push(`GET p${b}`);
       this.inject(frame(command, [0x00, 0x0a, b, ...this.block(b)]));
+    } else if (command === proto.cmd.GET_SI6) {
+      this.log.push(`GET b${b}`);
+      this.inject(frame(command, [0x00, 0x0a, b, ...this.block(b)]));
+    } else if (command === proto.cmd.GET_SI5) {
+      this.log.push('GET si5');
+      this.inject(frame(command, [0x00, 0x0a, ...this.block(0)]));
     } else this.log.push(`other ${command}`);
     return Promise.resolve();
   }

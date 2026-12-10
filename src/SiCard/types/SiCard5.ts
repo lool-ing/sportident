@@ -9,6 +9,8 @@
 //   - Upstream stdout-warning on storage mismatch removed (decoders are pure).
 //   - `decodeFromStorage(bytes)` helper that splices a single-page
 //     storage blob and populates raceResult — fixture replay bypasses transport.
+//   - The read fails when block 0 names another card than the detected one
+//     (checkBlock0).
 // See NOTICE.md for cumulative attribution.
 
 import { proto } from '../../constants.ts';
@@ -117,6 +119,7 @@ export class SiCard5 extends BaseSiCard {
         // fixtures that omit addr bytes, and caused SiStorage.splice to receive
         // 130 instead of 128 bytes on real hardware.)
         this.storage.splice(bytesPerPage * 0, bytesPerPage, ...frame.slice(4));
+        this.checkBlock0(this.storage.get('cardNumber')?.value);
         this.populateRaceResult();
       });
   }
