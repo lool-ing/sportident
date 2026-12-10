@@ -5,6 +5,40 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+Set a station's clock, let the app decide when the station beeps, and fixes
+for slow serial replies on Node 26 and for a card swapped before it is read.
+
+### Added
+
+- Station clock: `getStationTime` and `setStationTime`, and for a station
+  coupled on top of the reader `getCoupledStationTime` and
+  `setCoupledStationTime`. Command line:
+  `lool-station-clock --show|--set [--coupled]`. A set sends the time
+  slightly ahead, reads it back and corrects once if it is more than 30 ms
+  off. Tried on a BSM8 and a coupled
+  BSF9 before that correction was added.
+- `confirmReads` option on `SiMainStation`: `cardRead` comes with a
+  `confirm` function, and the station beeps only when the app calls it, so a
+  read the app could not store is never acknowledged.
+- `measureSiacBattery` option (`lool-readout --measure-siac-battery`):
+  measures a SIAC's battery before block 3 is read. Off by default, as it
+  writes to the card.
+- Reader BT client in `@lool-ing/sportident/reader-bt`, for browsers. Built
+  from SPORTident's published protocol; not yet tested on a real reader.
+
+### Fixed
+
+- On Node 26.4 and later every serial reply waited for the next timer in the
+  process, up to a second per request. Replies now arrive at once (Linux;
+  not yet tried against a station).
+- A card swapped for another before block 0 is read is no longer read and
+  acknowledged as the first card: the read fails with an error. All card
+  types.
+- `readCards()` and coupled backup reads go on only when the reader echoes
+  the mode asked for.
+
 ## [0.1.0] - 2026-10-19
 
 First release. The readout changes (retries, pulled and swapped cards,
@@ -53,4 +87,5 @@ this version at a competition before that.
 - Wire protocol helpers `parse`, `render`, `CRC16` and `proto` (extended
   protocol only).
 
+[0.2.0]: https://github.com/lool-ing/sportident/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lool-ing/sportident/releases/tag/v0.1.0

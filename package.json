@@ -1,6 +1,6 @@
 {
   "name": "@lool-ing/sportident",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Node.js library for reading SPORTident orienteering cards via BSM7/8-USB",
   "keywords": [
     "sportident",
