@@ -1,6 +1,7 @@
-# Publishes to npm on a version tag (v0.1.0, ...). No NPM_TOKEN: npm
-# Trusted Publishing authenticates this workflow through OIDC, and
-# --provenance links the package to this build. It stops before building
+# Stages a release on npm on a version tag (v0.1.0, ...); a maintainer then
+# approves it with 2FA (npm stage approve, or on npmjs.com) to publish it.
+# No NPM_TOKEN: npm Trusted Publishing authenticates this workflow through
+# OIDC, and --provenance links the package to this build. It stops before building
 # unless the tag is v<package.json version> and CHANGELOG.md has that
 # version's dated section.
 
@@ -53,4 +54,4 @@ jobs:
       - if: steps.npm.outputs.published != 'true'
         run: pnpm test
       - if: steps.npm.outputs.published != 'true'
-        run: npm publish --provenance --access public
+        run: npm stage publish --provenance --access public

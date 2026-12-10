@@ -57,7 +57,8 @@ use a release from npm, not a git-linked build.
 4. Open a PR `chore(release): x.y.z`. After it is merged, tag the merge
    commit `vx.y.z` and push the tag: the publish workflow checks that the
    tag, `package.json` and a dated `CHANGELOG.md` section agree, then builds,
-   tests and publishes to npm.
+   tests and stages it on npm. The maintainer publishes it by approving the
+   staged version with 2FA (`npm stage list`, `npm stage approve <id>`).
 
 ## Rules that are easy to break
 
