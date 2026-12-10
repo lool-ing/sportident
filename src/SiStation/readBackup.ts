@@ -320,6 +320,20 @@ export interface CoupledReadOptions {
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A command forwarded to the coupled station. */
+type Forwarded = { command: number; parameters: number[] };
+
+/**
+ * Forwards one command to the coupled station with the §2.5 retry loop. Pass
+ * a function to build the message anew for each attempt (eg a time to set).
+ * `asleepOnExhaustion`: for the FIRST forwarded command, where no reply ≈ an
+ * asleep station, an exhausted retry budget throws CoupledStationAsleepError.
+ */
+export type CoupledSend = (
+  message: Forwarded | (() => Forwarded),
+  asleepOnExhaustion?: boolean
+) => Promise<number[][]>;
+
 /**
  * Send a forwarded command with the §2.5 retry-on-failure loop.
  *
@@ -331,35 +345,86 @@ const defaultSleep = (ms: number): Promise<void> =>
  */
 async function sendWithRetry(
   station: ISiStation,
-  message: { command: number; parameters: number[] },
+  message: Forwarded | (() => Forwarded),
   opts: Required<Pick<CoupledReadOptions, 'maxRetries' | 'retryDelayMs' | 'attemptTimeoutMs'>> & {
     sleep: (ms: number) => Promise<void>;
   },
-  /** When true, an exhausted retry budget throws CoupledStationAsleepError
-   * (used for the FIRST forwarded command, where no reply ≈ asleep station). */
   asleepOnExhaustion = false
 ): Promise<number[][]> {
   let lastErr: unknown;
+  let command = typeof message === 'function' ? 0 : message.command;
   for (let attempt = 0; attempt < opts.maxRetries; attempt++) {
     if (attempt > 0) {
       // Growing delay in ~10ms steps (§2.5).
       await opts.sleep(opts.retryDelayMs * attempt);
     }
+    const m = typeof message === 'function' ? message() : message;
+    command = m.command;
     try {
-      return await station.sendMessage(message, 1, opts.attemptTimeoutMs);
+      return await station.sendMessage(m, 1, opts.attemptTimeoutMs);
     } catch (err) {
       lastErr = err;
     }
   }
   if (asleepOnExhaustion) {
-    throw new CoupledStationAsleepError(message.command, opts.maxRetries);
+    throw new CoupledStationAsleepError(command, opts.maxRetries);
   }
   throw new Error(
-    `coupled read: command 0x${message.command.toString(16)} failed after ${opts.maxRetries} attempts ` +
+    `coupled read: command 0x${command.toString(16)} failed after ${opts.maxRetries} attempts ` +
       `(transparent-mode sync to the coupled station never completed): ${
         lastErr instanceof Error ? lastErr.message : String(lastErr)
       }`
   );
+}
+
+/**
+ * Talk to the station INDUCTIVELY COUPLED on top of `station` (a BSMx master,
+ * the "mini reader"), per PC Programmer's Guide v5 §2.5:
+ *   1. SET_MS(P_MS_REMOTE = 0x53) — switch the master into transparent mode so
+ *      all subsequent commands are forwarded to the coupled station.
+ *   2. `fn(send)`: each command it sends is forwarded with the §2.5 retry loop,
+ *      because inductive sync is flaky on the first forwarded instructions.
+ *   3. SET_MS(P_MS_DIRECT = 0x4D) in a finally — ALWAYS restore the master to
+ *      direct mode so the next live card read works, even if `fn` throws.
+ */
+export async function withCoupledStation<T>(
+  station: ISiStation,
+  options: CoupledReadOptions,
+  fn: (send: CoupledSend) => Promise<T>
+): Promise<T> {
+  const retryOpts = {
+    maxRetries: options.maxRetries ?? 6,
+    retryDelayMs: options.retryDelayMs ?? 20,
+    attemptTimeoutMs: options.attemptTimeoutMs ?? 1200,
+    sleep: options.sleep ?? defaultSleep,
+  };
+
+  // Step 1: switch master → transparent/slave mode. This itself can need a
+  // retry; the master echoes the M/S byte back.
+  await sendWithRetry(
+    station,
+    { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
+    retryOpts
+  );
+
+  try {
+    return await fn((message, asleepOnExhaustion) =>
+      sendWithRetry(station, message, retryOpts, asleepOnExhaustion)
+    );
+  } finally {
+    // Step 3: ALWAYS restore direct/master mode so live card reads resume.
+    // Best-effort — if even this fails we don't want to mask the original
+    // error, so swallow any restore failure.
+    try {
+      await sendWithRetry(
+        station,
+        { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
+        retryOpts
+      );
+    } catch {
+      /* best-effort restore; original error (if any) propagates */
+    }
+  }
 }
 
 /**
@@ -383,31 +448,14 @@ export async function readCoupledBackupMemory(
   station: ISiStation,
   options: CoupledReadOptions = {}
 ): Promise<{ records: BackupRecord[]; overflow: boolean }> {
-  const retryOpts = {
-    maxRetries: options.maxRetries ?? 6,
-    retryDelayMs: options.retryDelayMs ?? 20,
-    attemptTimeoutMs: options.attemptTimeoutMs ?? 1200,
-    sleep: options.sleep ?? defaultSleep,
-  };
-
-  // Step 1: switch master → transparent/slave mode. This itself can need a
-  // retry; the master echoes the M/S byte back.
-  await sendWithRetry(
-    station,
-    { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
-    retryOpts
-  );
-
-  try {
-    // Step 2a: read the backup pointer (absolute next-free address), forwarded
-    // to the coupled station. GET_SYS_VAL[0x1C, 0x07] per pcprog §3.1. This is
-    // the FIRST command that actually reaches the coupled station — if it never
+  return withCoupledStation(station, options, async (send) => {
+    // Read the backup pointer (absolute next-free address), forwarded to the
+    // coupled station. GET_SYS_VAL[0x1C, 0x07] per pcprog §3.1. This is the
+    // FIRST command that actually reaches the coupled station — if it never
     // answers, the unit is asleep, so surface the typed asleep error for a
     // friendly "dip a card to wake it" prompt.
-    const ptrResponses = await sendWithRetry(
-      station,
+    const ptrResponses = await send(
       { command: proto.cmd.GET_SYS_VAL, parameters: [BACKUP_POINTER_ADDR, BACKUP_POINTER_LEN] },
-      retryOpts,
       true // asleepOnExhaustion
     );
     const pointer = parseBackupPointerFrame(ptrResponses[0] ?? []);
@@ -416,7 +464,7 @@ export async function readCoupledBackupMemory(
       return { records: [], overflow: false };
     }
 
-    // Step 2b: walk [BASE, pointer) in BLOCK_SIZE reads.
+    // Walk [BASE, pointer) in BLOCK_SIZE reads.
     const totalBytes = pointer - BACKUP_BASE_ADDRESS;
     const blocksNeeded = Math.ceil(totalBytes / BLOCK_SIZE);
     const loopCapped = blocksNeeded > MAX_ITERATIONS;
@@ -428,27 +476,13 @@ export async function readCoupledBackupMemory(
       const addrHi = (address >>> 16) & 0xff;
       const addrMid = (address >>> 8) & 0xff;
       const addrLo = address & 0xff;
-      const backupResponses = await sendWithRetry(
-        station,
-        { command: proto.cmd.GET_BACKUP, parameters: [addrHi, addrMid, addrLo, BLOCK_SIZE] },
-        retryOpts
-      );
+      const backupResponses = await send({
+        command: proto.cmd.GET_BACKUP,
+        parameters: [addrHi, addrMid, addrLo, BLOCK_SIZE],
+      });
       allRecords.push(...parseBackupDataFrame(backupResponses[0] ?? []));
     }
 
     return { records: allRecords, overflow: loopCapped };
-  } finally {
-    // Step 3: ALWAYS restore direct/master mode so live card reads resume.
-    // Best-effort — if even this fails we don't want to mask the original
-    // error, so swallow any restore failure.
-    try {
-      await sendWithRetry(
-        station,
-        { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
-        retryOpts
-      );
-    } catch {
-      /* best-effort restore; original error (if any) propagates */
-    }
-  }
+  });
 }
