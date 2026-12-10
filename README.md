@@ -85,8 +85,9 @@ Other entry points, all exported from the package root:
   clock read back afterwards (`readBack`), when that works: the station
   may have set its clock and lost the reply. A set reads the clock first:
   coupled, `CoupledStationAsleepError` then means nothing was written; and
-  the time is sent ahead by half that read's round trip, since the station
-  sets it on arrival.
+  the time is sent ahead by half that read's round trip, at most 75 ms. A
+  read over 250 ms (`LONG_READ_MS`) is redone up to 3 times and the
+  quickest kept; when none is quick, nothing is added.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 
@@ -196,8 +197,9 @@ card.
   finish unit lying on the reader (wake it with a card first), and
   `--serial <path>` picks the port (or `LOOL_DEVICE`). It leaves the
   station's mode and settings alone. The station keeps local time. Exit
-  code 2: done, but not all of it confirmed (the set, or the reader's
-  direct mode afterwards); the warning says which.
+  code 2: done, but not all of it confirmed (the set, the reader's direct
+  mode afterwards, or the time, when every read took over 250 ms); the
+  warning says which.
 
 All three print `--help`.
 

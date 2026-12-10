@@ -95,6 +95,25 @@ describe('lool-station-clock run', () => {
     assert.match(r.warning ?? '', /direct mode could not be confirmed.*--show/);
   });
 
+  test('a link too slow to time: the result, and a warning', async () => {
+    // Every GET_TIME reply takes 300 ms, over the 250 ms a quick read takes.
+    const station: ISiStation = {
+      sendMessage(m) {
+        if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+        const { command, parameters: p } = m;
+        if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 31, p[0]!]]);
+        return new Promise((resolve) =>
+          setTimeout(() => resolve([[command, 9, 0, 31, ...date2arr(new Date())]]), 300)
+        );
+      },
+    };
+
+    const r = await runClock(station, { mode: 'show', coupled: false, serial: '/dev/null' });
+
+    assert.match(r.out, /^station 31: /);
+    assert.match(r.warning ?? '', /^long delay: the offset is good only to ±3\d\d ms/);
+  });
+
   test('a set whose write is never confirmed: the read-back, and a warning', async () => {
     // Station 31 in the USB port takes SET_TIME but its reply is lost.
     const station: ISiStation = {

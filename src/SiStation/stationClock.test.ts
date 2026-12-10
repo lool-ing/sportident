@@ -509,13 +509,16 @@ function linkedStation(
   to: (command: number, nth: number) => number,
   back: (command: number, nth: number) => number
 ) {
-  const s = { clock: SAT_PM.getTime(), truth: 0 };
+  /** `ahead`: each SET_TIME's time minus the computer's clock as it was sent. */
+  const s = { clock: SAT_PM.getTime(), truth: 0, ahead: [] as number[] };
   const transport = new FakeTransport((command, parameters, nth) => {
+    const written = () => arr2date(parameters, new Date(Date.UTC(2099, 0)))!.getTime();
+    if (command === proto.cmd.SET_TIME) s.ahead.push(written() - s.clock);
     s.clock += to(command, nth);
     let reply: Reply;
     if (command === proto.cmd.SET_MS) reply = msReply(parameters);
     if (command === proto.cmd.SET_TIME) {
-      s.truth = arr2date(parameters, new Date(Date.UTC(2099, 0)))!.getTime() - s.clock;
+      s.truth = written() - s.clock;
       reply = timeReply(command, parameters);
     }
     if (command === proto.cmd.GET_TIME)
@@ -571,6 +574,49 @@ describe('station clock, precision over a slow link', () => {
       assert.ok(Math.abs(s.truth) <= 4, `${set.name}: the station is left ${s.truth} ms off`);
       assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
     }
+  });
+});
+
+describe('station clock, slow reads', () => {
+  const reads = (s: { transport: FakeTransport }) =>
+    commands(s.transport).filter((c) => c === proto.cmd.GET_TIME).length;
+
+  test('one slow reply: the read is redone, and the quick one times the write', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      const s = linkedStation(
+        (c) => (c === proto.cmd.GET_TIME ? 60 : 40),
+        (c, nth) =>
+          c === proto.cmd.GET_TIME && nth === 0 ? 600 : c === proto.cmd.SET_TIME ? 40 : 20
+      );
+      await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
+      assert.ok(Math.abs(s.truth) <= 4, `${set.name}: the station is left ${s.truth} ms off`);
+      assert.equal(reads(s), 3, set.name); // slow, quick, the read-back
+    }
+  });
+
+  test('slow on the way back only: no time added, so the clock is still set right', async () => {
+    // As over the pty rig: replies come 2 s late, requests arrive at once.
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      const s = linkedStation(
+        () => 0,
+        () => 2000
+      );
+      const t = await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
+      assert.ok(Math.abs(s.truth) <= 4, `${set.name}: the station is left ${s.truth} ms off`);
+      assert.deepEqual(s.ahead, [0], set.name);
+      assert.equal(reads(s), 8, set.name); // 4 before the write, 4 after
+      assert.ok(t.uncertaintyMs >= 2000, set.name);
+    }
+  });
+
+  test('the time is sent at most 75 ms ahead', async () => {
+    // The station takes 200 ms to answer a read: half the round trip is 102 ms.
+    const s = linkedStation(
+      (c) => (c === proto.cmd.GET_TIME ? 200 : 4),
+      () => 4
+    );
+    await setStationTime(new SiMainStation(s.transport), new Date(s.clock), s.options);
+    assert.ok(s.ahead[0]! <= 75 && s.ahead[0]! >= 71, String(s.ahead[0]));
   });
 });
 
@@ -666,8 +712,9 @@ describe('station clock, coupled', () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
       if (command === proto.cmd.GET_TIME) {
-        clock += nth === 0 ? 1200 : 20;
-        return nth === 0 ? 'nak' : timeReply(command, SAT_PM_BYTES);
+        // Every read is answered on its retry only, so redoing it never helps.
+        clock += nth % 2 === 0 ? 1200 : 20;
+        return nth % 2 === 0 ? 'nak' : timeReply(command, SAT_PM_BYTES);
       }
       return undefined;
     });

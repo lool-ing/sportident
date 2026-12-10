@@ -73,6 +73,11 @@ const AS_OF_2099 = new Date(Date.UTC(2099, 11, 31));
 const hex = (bytes: number[]): string =>
   bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
 
+/** A read slower than this is redone: its round trip cannot time the link. */
+export const LONG_READ_MS = 250;
+/** At most this much is added to the time sent for the link's delay. */
+const MAX_AHEAD_MS = 75;
+
 /** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
 const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1] === 9;
 
@@ -81,20 +86,15 @@ const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1
 async function readTime(
   send: CoupledSend,
   now: () => number,
-  asleepOnExhaustion = false,
-  /** Filled with half the round trip of the attempt that got the reply. */
-  timing?: { oneWayMs: number }
+  asleepOnExhaustion = false
 ): Promise<StationTime> {
   let sentAt: number | undefined;
-  let lastSentAt = 0;
   const [frame = []] = await send(() => {
-    lastSentAt = now();
-    sentAt ??= lastSentAt;
+    sentAt ??= now();
     return { command: proto.cmd.GET_TIME, parameters: [] };
   }, asleepOnExhaustion);
   sentAt ??= now();
   const receivedAt = now();
-  if (timing) timing.oneWayMs = (receivedAt - lastSentAt) / 2;
   const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
@@ -117,6 +117,21 @@ async function readTime(
   };
 }
 
+/** readTime, redone up to 3 times while it takes over LONG_READ_MS (a late
+ * reply, a retry); the quickest read is kept. */
+async function readQuick(
+  send: CoupledSend,
+  now: () => number,
+  asleepOnExhaustion = false
+): Promise<StationTime> {
+  let best = await readTime(send, now, asleepOnExhaustion);
+  for (let i = 0; i < 3 && best.uncertaintyMs > LONG_READ_MS; i++) {
+    const next = await readTime(send, now);
+    if (next.uncertaintyMs < best.uncertaintyMs) best = next;
+  }
+  return best;
+}
+
 /** `date` minus the computer's clock; throws before anything is sent when the
  * station cannot hold the date (it keeps a two-digit year, read as 20yy). */
 function leadOf(date: Date, now: () => number): number {
@@ -131,30 +146,30 @@ function leadOf(date: Date, now: () => number): number {
  * minus the computer's clock, taken at the public call: each attempt sends
  * now + lead, so neither the mode switch nor a retry makes the time stale.
  * The first read finds an asleep station (no reply: asleepOnExhaustion)
- * before anything is written, and times the link: the station sets the time
- * on arrival, so it is sent ahead by half the read's round trip, the one-way
- * delay if both ways take as long. A write never confirmed throws
- * ClockWriteUnknownError, with a read-back if one works. */
+ * before anything is written, and times the link: the time is sent ahead by
+ * half its round trip, the one-way delay if both ways take as long, at most
+ * MAX_AHEAD_MS, and not at all when no read was quick. A write never
+ * confirmed throws ClockWriteUnknownError, with a read-back if one works. */
 async function writeTime(
   send: CoupledSend,
   lead: number,
   now: () => number,
   asleepOnExhaustion = false
 ): Promise<StationTime> {
-  const timing = { oneWayMs: 0 };
-  await readTime(send, now, asleepOnExhaustion, timing);
+  const { uncertaintyMs: roundTrip } = await readQuick(send, now, asleepOnExhaustion);
+  const ahead = roundTrip > LONG_READ_MS ? 0 : Math.min(roundTrip / 2, MAX_AHEAD_MS);
   try {
     const [reply = []] = await send(() => ({
       command: proto.cmd.SET_TIME,
-      parameters: date2arr(new Date(now() + lead + timing.oneWayMs)),
+      parameters: date2arr(new Date(now() + lead + ahead)),
     }));
     if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
   } catch (writeError) {
     // The station may have set its clock and lost the reply: read it back.
-    const readBack = await readTime(send, now).catch(() => undefined);
+    const readBack = await readQuick(send, now).catch(() => undefined);
     throw new ClockWriteUnknownError(writeError, readBack);
   }
-  return readTime(send, now);
+  return readQuick(send, now);
 }
 
 /** Sends to the station in the USB port, after claiming direct mode (as
@@ -174,7 +189,7 @@ export async function getStationTime(
   station: ISiStation,
   options: ClockOptions = {}
 ): Promise<StationTime> {
-  return oneAtATime(station, async () => readTime(await direct(station), options.now ?? Date.now));
+  return oneAtATime(station, async () => readQuick(await direct(station), options.now ?? Date.now));
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
@@ -199,7 +214,7 @@ export async function getCoupledStationTime(
   options: CoupledClockOptions = {}
 ): Promise<StationTime> {
   return withCoupledStation(station, options, (send) =>
-    readTime(send, options.now ?? Date.now, true)
+    readQuick(send, options.now ?? Date.now, true)
   );
 }
 

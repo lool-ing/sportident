@@ -16,6 +16,7 @@ import {
   getCoupledStationTime,
   getStationTime,
   setCoupledStationTime,
+  LONG_READ_MS,
   setStationTime,
   type StationTime,
 } from '../SiStation/stationClock.ts';
@@ -52,8 +53,9 @@ Exit codes:
   0   Done.
   1   Failed.
   2   Done, but not all of it confirmed: see the warning. Either the station
-      did not confirm the set (its clock is read back), or the reader did
-      not confirm direct mode afterwards (run --show).
+      did not confirm the set (its clock is read back), the reader did not
+      confirm direct mode afterwards (run --show), or every read took over
+      ${LONG_READ_MS} ms (a long delay: run it again).
 `;
 
 export const parseClockArgs = (argv: string[]): ClockCliOpts => {
@@ -104,7 +106,8 @@ export const formatClock = (t: StationTime): string => {
 };
 
 /** Shows or sets the clock. `warning` when that was done but not all of it
- * confirmed: the write (with a read-back), or the reader's direct mode. */
+ * confirmed: the write (with a read-back), the reader's direct mode, or the
+ * time (a long delay). */
 export const runClock = async (
   station: ISiStation,
   opts: ClockCliOpts
@@ -118,7 +121,17 @@ export const runClock = async (
   };
   const head = opts.mode === 'set' ? "set from this computer's clock, read back:\n" : '';
   try {
-    return { out: head + formatClock(await run()) };
+    const t = await run();
+    const out = head + formatClock(t);
+    if (t.uncertaintyMs <= LONG_READ_MS) return { out };
+    const ms = Math.round(t.uncertaintyMs);
+    return {
+      out,
+      warning:
+        opts.mode === 'set'
+          ? `long delay: the clock may be up to ±${ms} ms off. Run --set again.`
+          : `long delay: the offset is good only to ±${ms} ms. Run --show again.`,
+    };
   } catch (err) {
     if (err instanceof ClockWriteUnknownError && err.readBack) {
       return {
