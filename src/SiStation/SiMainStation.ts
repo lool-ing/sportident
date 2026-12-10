@@ -14,7 +14,8 @@
 //     GET_SI5 / GET_SI8 — WAKEUP prepended by the multiplexer automatically),
 //     emits 'cardRead'. SI_REM emits 'cardRemoved'.
 //   - readCards() shares oneAtATime with the clock and coupled operations, so
-//     its SET_MS(0x4D) cannot land inside one of them.
+//     its SET_MS(0x4D) cannot land inside one of them, and it writes no config
+//     unless the reader echoes direct mode.
 //   - Opt-in confirmReads: the ACK (the station's beep) waits for the
 //     cardRead listener to call confirm, so an app can store the read first.
 //   - Listeners are typed by SiMainStationEvents.
@@ -40,7 +41,7 @@ import {
   StationMode,
 } from './BaseSiStation.ts';
 import { SiTargetMultiplexer } from './SiTargetMultiplexer.ts';
-import { oneAtATime } from './readBackup.ts';
+import { assertMode, oneAtATime } from './readBackup.ts';
 import { NakError, SendTimeoutError } from '../transport/errors.ts';
 import type { ConnectionState, ISiMainStation, SiMainStationEvents } from './ISiMainStation.ts';
 
@@ -169,11 +170,9 @@ export class SiMainStation
         command: proto.cmd.SET_MS,
         parameters: [proto.P_MS_DIRECT],
       });
-      const setMsFrame = setMsResponses[0];
-      if (!setMsFrame) throw new Error('SET_MS returned no response');
-      // Upstream's SET_MS response carries the echoed master/slave byte at
-      // params[2]. We just verify it isn't a NAK — the station replying at all
-      // is enough.
+      // A reader that does not echo direct mode would pass the config writes
+      // below to a station coupled on top of it.
+      assertMode(setMsResponses[0], proto.P_MS_DIRECT);
 
       // Step 2: read 128-byte config blob.
       const oldConfig = await this.station.readInfo();

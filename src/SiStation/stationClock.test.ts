@@ -336,6 +336,16 @@ describe('station clock, restoring direct mode', () => {
 });
 
 describe('station clock and the readout handshake', () => {
+  test('readCards writes no config to a reader that does not echo direct mode', async () => {
+    // A reader left in remote mode would pass the config writes to the
+    // station on top of it.
+    const transport = new FakeTransport((command) =>
+      command === proto.cmd.SET_MS ? msReply([proto.P_MS_REMOTE]) : undefined
+    );
+    await assert.rejects(new SiMainStation(transport).readCards(), /did not report mode 0x4d/);
+    assert.deepEqual(commands(transport), [proto.cmd.SET_MS]);
+  });
+
   test('readCards started during a coupled set waits for it, and SET_TIME reaches the coupled station', async () => {
     // The reader switches mode when SET_MS arrives; who answers depends on it:
     // the coupled station is code 2, the reader itself code 31.
