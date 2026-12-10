@@ -213,8 +213,19 @@ async function writeTime(
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   const roundTrip = trip(first);
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.min(roundTrip / 2, MAX_AHEAD_MS);
+  // After a confirmed write, a failed read-back must not read as nothing written.
+  const readBack = () =>
+    readQuick(send, now).catch((e: unknown) => {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `the station confirmed SET_TIME, but reading the clock back failed (${why})`,
+        {
+          cause: e,
+        }
+      );
+    });
   const writeTrip = await writeOnce(send, lead + ahead, now);
-  const back = await readQuick(send, now);
+  const back = await readBack();
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
@@ -228,7 +239,7 @@ async function writeTime(
   )
     return back;
   await writeOnce(send, lead + ahead - error, now);
-  return readQuick(send, now);
+  return readBack();
 }
 
 /** Sends to the station in the USB port, after claiming direct mode (as

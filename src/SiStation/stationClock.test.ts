@@ -455,6 +455,20 @@ describe('station clock, a lost write reply', () => {
     );
   });
 
+  test('a confirmed write whose read-back fails says the clock was set', async () => {
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME)
+        return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
+      return undefined;
+    });
+    await assert.rejects(
+      setStationTime(new SiMainStation(transport), SAT_PM),
+      /confirmed SET_TIME, but reading the clock back failed/
+    );
+  });
+
   test('the write reply and the read-back are both lost: unknown write, no read-back', async () => {
     let reads = 0;
     const transport = coupled({ dropWrites: true, silent: () => reads++ > 0 });
