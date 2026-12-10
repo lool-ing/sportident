@@ -127,10 +127,7 @@ export const runClock = async (
     const ms = Math.round(t.uncertaintyMs);
     return {
       out,
-      warning:
-        opts.mode === 'set'
-          ? `long delay: the clock may be up to ±${ms} ms off. Run --set again.`
-          : `long delay: the offset is good only to ±${ms} ms. Run --show again.`,
+      warning: `long delay: the offset is good only to ±${ms} ms. Run --${opts.mode} again.`,
     };
   } catch (err) {
     if (err instanceof ClockWriteUnknownError && err.readBack) {
