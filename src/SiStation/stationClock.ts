@@ -84,20 +84,55 @@ const CORRECT_ABOVE_MS = 30;
 /** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
 const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1] === 9;
 
-/** GET_TIME, timed from its first attempt: a late reply to an earlier
- * attempt can be taken for a retry's (replies match on the command only). */
-async function readTime(
+/** A GET_TIME reply, with when it was asked for and when it came. */
+interface Sample {
+  frame: number[];
+  /** The first attempt: a late reply to it can be taken for a retry's
+   * (replies match on the command only). */
+  sentAt: number;
+  receivedAt: number;
+  retried: boolean;
+}
+
+const trip = (s: Sample): number => s.receivedAt - s.sentAt;
+
+async function sample(
   send: CoupledSend,
   now: () => number,
   asleepOnExhaustion = false
-): Promise<StationTime> {
+): Promise<Sample> {
   let sentAt: number | undefined;
+  let attempts = 0;
   const [frame = []] = await send(() => {
+    attempts++;
     sentAt ??= now();
     return { command: proto.cmd.GET_TIME, parameters: [] };
   }, asleepOnExhaustion);
   sentAt ??= now();
-  const receivedAt = now();
+  return { frame, sentAt, receivedAt: now(), retried: attempts > 1 };
+}
+
+/** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
+ * times and the quickest kept. Not after a retried one: the retry's own reply
+ * may still come, and be taken for the redo's. A redo that fails keeps what
+ * there is. */
+async function quickSample(
+  send: CoupledSend,
+  now: () => number,
+  asleepOnExhaustion = false
+): Promise<Sample> {
+  let best = await sample(send, now, asleepOnExhaustion);
+  let last = best;
+  for (let i = 0; i < 3 && !last.retried && trip(best) > LONG_READ_MS; i++) {
+    const next = await sample(send, now).catch(() => undefined);
+    if (!next) break;
+    last = next;
+    if (trip(next) < trip(best)) best = next;
+  }
+  return best;
+}
+
+function decode({ frame, receivedAt, sentAt }: Sample): StationTime {
   const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
@@ -120,20 +155,12 @@ async function readTime(
   };
 }
 
-/** readTime, redone up to 3 times while it takes over LONG_READ_MS (a late
- * reply, a retry); the quickest read is kept. */
-async function readQuick(
+/** The clock, from the quickest of up to 4 reads (see quickSample). */
+const readQuick = async (
   send: CoupledSend,
   now: () => number,
   asleepOnExhaustion = false
-): Promise<StationTime> {
-  let best = await readTime(send, now, asleepOnExhaustion);
-  for (let i = 0; i < 3 && best.uncertaintyMs > LONG_READ_MS; i++) {
-    const next = await readTime(send, now);
-    if (next.uncertaintyMs < best.uncertaintyMs) best = next;
-  }
-  return best;
-}
+): Promise<StationTime> => decode(await quickSample(send, now, asleepOnExhaustion));
 
 /** `date` minus the computer's clock; throws before anything is sent when the
  * station cannot hold the date (it keeps a two-digit year, read as 20yy). */

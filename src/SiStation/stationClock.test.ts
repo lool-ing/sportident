@@ -26,7 +26,8 @@ interface Sent {
   command: number;
   parameters: number[];
 }
-type Reply = number[] | 'nak' | undefined;
+/** A frame, a bare NAK, nothing, or a frame `afterMs` (real time) later. */
+type Reply = number[] | 'nak' | undefined | { afterMs: number; frame: number[] };
 
 /** Answers each command with `reply(command, parameters, nth)`; nth counts
  * earlier sends of the same command. */
@@ -47,7 +48,9 @@ class FakeTransport extends EventEmitter implements ISerialTransport {
     const nth = this.sent.filter((s) => s.command === command).length;
     this.sent.push({ command, parameters });
     const r = this.reply(command, parameters, nth);
-    if (r !== undefined) setImmediate(() => this.emit('data', r === 'nak' ? [proto.NAK] : r));
+    if (r !== undefined && !Array.isArray(r) && r !== 'nak')
+      setTimeout(() => this.emit('data', r.frame), r.afterMs);
+    else if (r !== undefined) setImmediate(() => this.emit('data', r === 'nak' ? [proto.NAK] : r));
     return Promise.resolve();
   }
   close(): Promise<void> {
@@ -674,6 +677,38 @@ describe('station clock, slow reads', () => {
       assert.equal(reads(s), 8, set.name); // 4 before the write, 4 after
       assert.ok(t.uncertaintyMs >= 2000, set.name);
     }
+  });
+
+  test('a slow read is kept when its redo gets no reply', async () => {
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command !== proto.cmd.GET_TIME) return undefined;
+      clock += 300;
+      return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
+    });
+    const t = await getStationTime(new SiMainStation(transport), { now: () => clock });
+    assert.equal(t.uncertaintyMs, 300);
+    assert.equal(commands(transport).filter((c) => c === proto.cmd.GET_TIME).length, 2);
+  });
+
+  test('no redo after a retried read: a late reply would be taken for it', async () => {
+    // The first attempt's reply comes after the retry went out and is taken
+    // for the retry's; the retry's own reply is still on its way.
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command !== proto.cmd.GET_TIME) return undefined;
+      if (nth === 0) clock += 400;
+      return { afterMs: 30 + 20 * nth, frame: timeReply(command, date2arr(new Date(clock))) };
+    });
+    const t = await getCoupledStationTime(new SiMainStation(transport), {
+      now: () => clock,
+      sleep: noSleep,
+      attemptTimeoutMs: 20,
+    });
+    assert.equal(commands(transport).filter((c) => c === proto.cmd.GET_TIME).length, 2);
+    assert.ok(t.uncertaintyMs >= 400, String(t.uncertaintyMs));
   });
 
   test('the time is sent at most 75 ms ahead', async () => {
