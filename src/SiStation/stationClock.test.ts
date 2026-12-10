@@ -217,6 +217,57 @@ describe('station clock, direct', () => {
   });
 });
 
+describe('station clock, mode switch', () => {
+  /** A reader that answers SET_MS with `payload` and anything else in kind. */
+  const reader = (payload: number[]) =>
+    new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return frame(command, payload);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+      return undefined;
+    });
+  const clockCommands = (t: FakeTransport) =>
+    t.sent.filter((s) => s.command === proto.cmd.SET_TIME || s.command === proto.cmd.GET_TIME);
+
+  test('direct: no clock command unless the reader echoes direct mode', async () => {
+    const replies = [
+      [0x00, 0x01, proto.P_MS_REMOTE], // the reader stays in remote mode
+      [0x00, 0x01], // too short
+    ];
+    for (const payload of replies) {
+      for (const run of [
+        (s: SiMainStation) => getStationTime(s),
+        (s: SiMainStation) => setStationTime(s, SAT_PM),
+      ]) {
+        const transport = reader(payload);
+        await assert.rejects(run(new SiMainStation(transport)), /mode 0x4d/);
+        assert.deepEqual(clockCommands(transport), []);
+      }
+    }
+  });
+
+  test('coupled: no clock command unless the reader echoes remote mode, then direct again', async () => {
+    const replies = [
+      [0x00, 0x01, proto.P_MS_DIRECT], // the reader stays in direct mode
+      [0x00, 0x01], // too short
+    ];
+    for (const payload of replies) {
+      for (const run of [
+        (s: SiMainStation) => getCoupledStationTime(s, { sleep: noSleep }),
+        (s: SiMainStation) => setCoupledStationTime(s, SAT_PM, { sleep: noSleep }),
+      ]) {
+        const transport = reader(payload);
+        await assert.rejects(run(new SiMainStation(transport)), /mode 0x53/);
+        assert.deepEqual(clockCommands(transport), []);
+        assert.deepEqual(transport.sent.at(-1), {
+          command: proto.cmd.SET_MS,
+          parameters: [proto.P_MS_DIRECT],
+        });
+      }
+    }
+  });
+});
+
 describe('station clock, set', () => {
   test('takes the time to set at the call, before the reader switches mode', async () => {
     for (const set of [setStationTime, setCoupledStationTime]) {

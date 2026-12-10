@@ -13,6 +13,7 @@ import { proto } from '../constants.ts';
 import { arr2date, date2arr, SI_TIME_CUTOFF } from '../siProtocol.ts';
 import type { ISiStation } from './ISiStation.ts';
 import {
+  assertMode,
   oneAtATime,
   withCoupledStation,
   type CoupledReadOptions,
@@ -118,7 +119,11 @@ async function writeTime(
  * readCards does) so the answer cannot come from a coupled station. Callers
  * run inside oneAtATime, so no coupled operation switches the mode between. */
 async function direct(station: ISiStation): Promise<CoupledSend> {
-  await station.sendMessage({ command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] });
+  const [reply] = await station.sendMessage({
+    command: proto.cmd.SET_MS,
+    parameters: [proto.P_MS_DIRECT],
+  });
+  assertMode(reply, proto.P_MS_DIRECT);
   return (message) => station.sendMessage(typeof message === 'function' ? message() : message);
 }
 

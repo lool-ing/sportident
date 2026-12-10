@@ -377,6 +377,23 @@ async function sendWithRetry(
   );
 }
 
+/**
+ * Throws unless `frame` is a SET_MS reply, `[cmd, 3, CN1, CN0, M/S]`, that
+ * reports `mode`: a reader still in the other mode would get the commands
+ * meant for the station it should talk to.
+ */
+export function assertMode(frame: number[] | undefined, mode: number): void {
+  if (
+    frame?.[0] !== proto.cmd.SET_MS ||
+    frame[1] !== 3 ||
+    frame.length !== 5 ||
+    frame[4] !== mode
+  ) {
+    const got = (frame ?? []).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+    throw new Error(`the reader did not report mode 0x${mode.toString(16)} (SET_MS reply: ${got})`);
+  }
+}
+
 // The reader's direct/remote mode is shared state: one operation that
 // switches it at a time per station.
 const running = new WeakMap<ISiStation, Promise<unknown>>();
@@ -425,13 +442,15 @@ async function remoteMode<T>(
 
   // Step 1: switch master → transparent/slave mode. This itself can need a
   // retry; the master echoes the M/S byte back.
-  await sendWithRetry(
+  const [reply] = await sendWithRetry(
     station,
     { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
     retryOpts
   );
 
   try {
+    // Inside the try: after a reply in the wrong shape, restore direct mode too.
+    assertMode(reply, proto.P_MS_REMOTE);
     return await fn((message, asleepOnExhaustion) =>
       sendWithRetry(station, message, retryOpts, asleepOnExhaustion)
     );

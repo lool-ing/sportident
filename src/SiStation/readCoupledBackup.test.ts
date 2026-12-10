@@ -106,6 +106,12 @@ function makeMockStation(script: { [command: number]: Scripted[] }): {
   return { station, calls };
 }
 
+/** SET_MS replies `[cmd, 3, CN1, CN0, M/S]`: remote first, then direct. */
+const modeEchoes: Scripted[] = [proto.P_MS_REMOTE, proto.P_MS_DIRECT].map((mode) => ({
+  kind: 'frame',
+  frame: [proto.cmd.SET_MS, 3, 0x00, 0x01, mode],
+}));
+
 /** No-op sleep so retry tests don't actually wait. */
 const noSleep = (): Promise<void> => Promise.resolve();
 
@@ -117,7 +123,7 @@ describe('coupled backup', () => {
   test('Test 1: brackets the read with SET_MS(0x53) then SET_MS(0x4D)', async () => {
     const pointer = 0x100 + 128; // one block beyond base
     const { station, calls } = makeMockStation({
-      [proto.cmd.SET_MS]: [{ kind: 'frame', frame: [0x4d] }],
+      [proto.cmd.SET_MS]: modeEchoes,
       [proto.cmd.GET_SYS_VAL]: [{ kind: 'frame', frame: pointerFrame(pointer) }],
       [proto.cmd.GET_BACKUP]: [{ kind: 'frame', frame: backupFrame([1083339, 7524126]) }],
     });
@@ -140,7 +146,7 @@ describe('coupled backup', () => {
   test('Test 2: retries a forwarded command on transient failure (NAK/timeout)', async () => {
     const pointer = 0x100 + 128;
     const { station, calls } = makeMockStation({
-      [proto.cmd.SET_MS]: [{ kind: 'frame', frame: [0x4d] }],
+      [proto.cmd.SET_MS]: modeEchoes,
       // First GET_SYS_VAL attempt fails (inductive sync not yet established),
       // second succeeds — exactly the §2.5 scenario.
       [proto.cmd.GET_SYS_VAL]: [
@@ -159,7 +165,7 @@ describe('coupled backup', () => {
 
   test('Test 3: throws after exhausting retries, but still restores direct mode', async () => {
     const { station, calls } = makeMockStation({
-      [proto.cmd.SET_MS]: [{ kind: 'frame', frame: [0x4d] }],
+      [proto.cmd.SET_MS]: modeEchoes,
       [proto.cmd.GET_SYS_VAL]: [{ kind: 'reject', message: 'always fails' }],
       [proto.cmd.GET_BACKUP]: [{ kind: 'frame', frame: [] }],
     });
@@ -179,7 +185,7 @@ describe('coupled backup', () => {
 
   test('Test 4: empty coupled memory (pointer at base) returns no records, still restores', async () => {
     const { station, calls } = makeMockStation({
-      [proto.cmd.SET_MS]: [{ kind: 'frame', frame: [0x4d] }],
+      [proto.cmd.SET_MS]: modeEchoes,
       [proto.cmd.GET_SYS_VAL]: [{ kind: 'frame', frame: pointerFrame(0x100) }],
       [proto.cmd.GET_BACKUP]: [{ kind: 'frame', frame: backupFrame([]) }],
     });
