@@ -43,7 +43,8 @@
   },
   "bin": {
     "lool-readout": "./dist/bin/lool-readout.cjs",
-    "lool-trainer": "./dist/bin/lool-trainer.cjs"
+    "lool-trainer": "./dist/bin/lool-trainer.cjs",
+    "lool-station-clock": "./dist/bin/lool-station-clock.cjs"
   },
   "scripts": {
     "build": "tsup",

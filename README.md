@@ -72,6 +72,11 @@ Other entry points, all exported from the package root:
 - `readBackupMemory(station)` and `readCoupledBackupMemory(station)`
   read a station's backup memory, directly or through a coupled
   check unit.
+- `getStationTime(station)` and `setStationTime(station, date)` read and
+  set the clock of the station in the USB port; `getCoupledStationTime`
+  and `setCoupledStationTime` do it through a coupled station. Both
+  return the station's time and its offset from the computer, read back
+  after a set. Not yet tested on hardware.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 
@@ -175,8 +180,14 @@ card.
 - `lool-trainer --course 31,32,33` checks each card against a course,
   for training without a competition system. Takes `--device` and
   `--baud` too.
+- `lool-station-clock --show` prints a station's time and its offset
+  from the computer; `--set` sets the clock from the computer, reads it
+  back and prints the offset left. `--coupled` does it for a control or
+  finish unit lying on the reader (wake it with a card first), and
+  `--serial <path>` picks the port (or `LOOL_DEVICE`). It leaves the
+  station's mode and settings alone. The station keeps local time.
 
-Both print `--help`.
+All three print `--help`.
 
 ## Develop
 

@@ -4,7 +4,13 @@ import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig({
   define: { __LOOL_VERSION__: JSON.stringify(pkg.version) },
-  entry: ['src/index.ts', 'src/reader-bt.ts', 'src/bin/lool-readout.ts', 'src/bin/lool-trainer.ts'],
+  entry: [
+    'src/index.ts',
+    'src/reader-bt.ts',
+    'src/bin/lool-readout.ts',
+    'src/bin/lool-trainer.ts',
+    'src/bin/lool-station-clock.ts',
+  ],
   format: ['esm', 'cjs'],
   dts: true,
   sourcemap: true,

@@ -1,0 +1,72 @@
+// Authored for lool. Not ported from upstream.
+//
+// lool-station-clock: argument parsing and the printed result. The clock
+// commands themselves are tested in src/SiStation/stationClock.test.ts.
+
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { formatClock, parseClockArgs } from './lool-station-clock.ts';
+
+describe('lool-station-clock arguments', () => {
+  test('--show on the default port, direct', () => {
+    const prev = process.env.LOOL_DEVICE;
+    delete process.env.LOOL_DEVICE;
+    try {
+      assert.deepEqual(parseClockArgs(['--show']), {
+        mode: 'show',
+        coupled: false,
+        serial: '/dev/ttyUSB0',
+      });
+    } finally {
+      if (prev !== undefined) process.env.LOOL_DEVICE = prev;
+    }
+  });
+
+  test('--set --coupled --serial <path>, and --serial=<path>', () => {
+    assert.deepEqual(parseClockArgs(['--set', '--coupled', '--serial', '/dev/ttyUSB1']), {
+      mode: 'set',
+      coupled: true,
+      serial: '/dev/ttyUSB1',
+    });
+    assert.equal(parseClockArgs(['--show', '--serial=/dev/ttyACM0']).serial, '/dev/ttyACM0');
+  });
+
+  test('needs exactly one of --show and --set, and a value for --serial', () => {
+    assert.throws(() => parseClockArgs([]), /--show or --set/);
+    assert.throws(() => parseClockArgs(['--show', '--set']), /--show or --set/);
+    assert.throws(() => parseClockArgs(['--show', '--serial']), /--serial requires a value/);
+    assert.throws(() => parseClockArgs(['--show', '--serial', '--coupled']), /--serial requires/);
+    assert.throws(() => parseClockArgs(['--show', '--now']), /Unknown argument: --now/);
+  });
+});
+
+describe('lool-station-clock output', () => {
+  test('station and computer time, signed offset with its uncertainty', () => {
+    const out = formatClock({
+      time: new Date(2026, 11, 12, 13, 5, 7, 500),
+      weekday: 6,
+      stationCode: 31,
+      offsetMs: 3115,
+      uncertaintyMs: 10,
+    });
+    assert.equal(
+      out,
+      'station 31: 2026-12-12 13:05:07.500 Sat\n' +
+        'computer:   2026-12-12 13:05:04.385 Sat\n' +
+        'offset:     +3.115 s ±0.010 s (station ahead)\n'
+    );
+  });
+
+  test('a station behind, and a weekday that disagrees with the date', () => {
+    const out = formatClock({
+      time: new Date(2026, 11, 12, 13, 5, 7, 500),
+      weekday: 5,
+      stationCode: 2,
+      offsetMs: -41,
+      uncertaintyMs: 4,
+    });
+    assert.match(out, /^station 2: 2026-12-12 13:05:07\.500 Sat \(station weekday: Fri\)\n/);
+    assert.match(out, /offset: {4}-0\.041 s ±0\.004 s \(station behind\)\n$/);
+  });
+});
