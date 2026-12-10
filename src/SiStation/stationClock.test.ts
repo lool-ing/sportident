@@ -725,6 +725,16 @@ describe('station clock, slow reads', () => {
     assert.ok(t.uncertaintyMs >= 400, String(t.uncertaintyMs));
   });
 
+  test('a computer clock stepped back during the first read sends nothing behind', async () => {
+    // NTP steps the clock 5 s back while the first read is out: its round trip is negative.
+    const s = linkedStation(
+      (c, nth) => (c === proto.cmd.GET_TIME && nth === 0 ? -5000 : 4),
+      () => 4
+    );
+    await setStationTime(new SiMainStation(s.transport), new Date(s.clock), s.options);
+    assert.ok(s.ahead[0]! >= -4, String(s.ahead[0]));
+  });
+
   test('the time is sent at most 75 ms ahead', async () => {
     // The station takes 200 ms to answer a read: half the round trip is 102 ms.
     const s = linkedStation(

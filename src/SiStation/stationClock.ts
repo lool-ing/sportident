@@ -212,7 +212,8 @@ async function writeTime(
   const first = await quickSample(send, now, asleepOnExhaustion);
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   const roundTrip = trip(first);
-  const ahead = roundTrip > LONG_READ_MS ? 0 : Math.min(roundTrip / 2, MAX_AHEAD_MS);
+  // Never behind: a computer clock stepped back makes the round trip negative.
+  const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
     readQuick(send, now).catch((e: unknown) => {
