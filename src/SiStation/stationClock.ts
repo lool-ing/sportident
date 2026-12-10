@@ -72,6 +72,9 @@ const AS_OF_2099 = new Date(Date.UTC(2099, 11, 31));
 const hex = (bytes: number[]): string =>
   bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
 
+/** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
+const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1] === 9;
+
 /** GET_TIME, timed from its first attempt: a late reply to an earlier
  * attempt can be taken for a retry's (replies match on the command only). */
 async function readTime(
@@ -86,12 +89,11 @@ async function readTime(
   }, asleepOnExhaustion);
   sentAt ??= now();
   const receivedAt = now();
-  // Frame: [cmd, len, CN1, CN0, 7 time bytes].
-  const bytes = frame.slice(4, 11);
+  const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
   let time = halfDayOk ? arr2date(bytes, AS_OF_2099) : undefined;
-  if (!time) throw new Error(`station sent no valid time: ${hex(bytes)}`);
+  if (!time) throw new Error(`station sent no valid time: ${hex(frame)}`);
   const midpoint = (sentAt + receivedAt) / 2;
   // In the hour repeated when summer time ends, the local time names two
   // instants (arr2date gives the first): take the one nearer the computer's.
@@ -126,10 +128,11 @@ function leadOf(date: Date, now: () => number): number {
  * confirmed throws ClockWriteUnknownError, with a read-back if one works. */
 async function writeTime(send: CoupledSend, lead: number, now: () => number): Promise<StationTime> {
   try {
-    await send(() => ({
+    const [reply = []] = await send(() => ({
       command: proto.cmd.SET_TIME,
       parameters: date2arr(new Date(now() + lead)),
     }));
+    if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
   } catch (writeError) {
     // The station may have set its clock and lost the reply: read it back.
     const readBack = await readTime(send, now).catch(() => undefined);

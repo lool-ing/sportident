@@ -457,6 +457,49 @@ describe('station clock, a lost write reply', () => {
   });
 });
 
+describe('station clock, reply length', () => {
+  // Both replies carry 9 payload bytes: CN1 CN0 and the 7 time bytes.
+  const lengths: [string, number[], boolean][] = [
+    ['valid', [0x00, 0x1f, ...SAT_PM_BYTES], true],
+    ['too short', [0x00, 0x1f, ...SAT_PM_BYTES.slice(0, 6)], false],
+    ['too long', [0x00, 0x1f, ...SAT_PM_BYTES, 0x00], false],
+  ];
+
+  test('GET_TIME: only a reply of exactly 9 payload bytes is read', async () => {
+    for (const [name, payload, ok] of lengths) {
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.GET_TIME) return frame(command, payload);
+        return undefined;
+      });
+      const read = getStationTime(new SiMainStation(transport));
+      if (ok) assert.equal((await read).time.getTime(), SAT_PM.getTime(), name);
+      else await assert.rejects(read, /no valid time/, name);
+    }
+  });
+
+  test('SET_TIME: a reply not of 9 payload bytes leaves the write unknown', async () => {
+    for (const [name, payload, ok] of lengths) {
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.SET_TIME) return frame(command, payload);
+        if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+        return undefined;
+      });
+      const set = setStationTime(new SiMainStation(transport), SAT_PM);
+      if (ok) await set;
+      else {
+        const err: unknown = await set.then(
+          () => assert.fail(`${name}: resolved`),
+          (e: unknown) => e
+        );
+        assert.ok(err instanceof ClockWriteUnknownError, `${name}: ${String(err)}`);
+        assert.ok(err.readBack, name);
+      }
+    }
+  });
+});
+
 describe('station clock, set', () => {
   test('takes the time to set at the call, before the reader switches mode', async () => {
     for (const set of [setStationTime, setCoupledStationTime]) {
