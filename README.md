@@ -77,7 +77,9 @@ Other entry points, all exported from the package root:
   and `setCoupledStationTime` do it through a coupled station. Both
   return the station's time and its offset from the computer when the
   reply arrived (stations read their clock as they answer), good to ±
-  the round trip; a set reads it back. Not yet tested on hardware. A coupled call (this one or
+  the round trip; a set reads it back. Tried on a BSM8 and a BSF9 before
+  the read-back correction below; the correction is not yet tried on
+  hardware. A coupled call (this one or
   `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
   afterwards throws `ReaderModeUnknownError`: its `operation` holds the
   result (the clock may be set) or the error, its `cause` the reason.
@@ -87,7 +89,9 @@ Other entry points, all exported from the package root:
   coupled, `CoupledStationAsleepError` then means nothing was written; and
   the time is sent ahead by half that read's round trip, at most 75 ms. A
   read over 250 ms (`LONG_READ_MS`) is redone up to 3 times and the
-  quickest kept; when none is quick, nothing is added.
+  quickest kept; when none is quick, nothing is added. A read-back more
+  than 30 ms off is corrected once, with a second write, when the write
+  and the read were quick and their round trips can explain the error.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 

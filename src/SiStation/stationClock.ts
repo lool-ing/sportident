@@ -77,6 +77,9 @@ const hex = (bytes: number[]): string =>
 export const LONG_READ_MS = 250;
 /** At most this much is added to the time sent for the link's delay. */
 const MAX_AHEAD_MS = 75;
+/** A read-back further off than this is corrected, once. Not less: a coupled
+ * station's reply takes some 25 ms back through the reader (T21). */
+const CORRECT_ABOVE_MS = 30;
 
 /** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
 const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1] === 9;
@@ -142,14 +145,36 @@ function leadOf(date: Date, now: () => number): number {
   return date.getTime() - now();
 }
 
+/** SET_TIME of the computer's clock plus `lead`, taken anew per attempt.
+ * Returns the round trip from the first attempt. A write never confirmed
+ * throws ClockWriteUnknownError, with a read-back if one works. */
+async function writeOnce(send: CoupledSend, lead: number, now: () => number): Promise<number> {
+  let sentAt: number | undefined;
+  try {
+    const [reply = []] = await send(() => {
+      const t = now();
+      sentAt ??= t;
+      return { command: proto.cmd.SET_TIME, parameters: date2arr(new Date(t + lead)) };
+    });
+    if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
+  } catch (writeError) {
+    // The station may have set its clock and lost the reply: read it back.
+    const readBack = await readQuick(send, now).catch(() => undefined);
+    throw new ClockWriteUnknownError(writeError, readBack);
+  }
+  return now() - sentAt!;
+}
+
 /** Read the clock, SET_TIME, then read it back. `lead` is the time to set
- * minus the computer's clock, taken at the public call: each attempt sends
- * now + lead, so neither the mode switch nor a retry makes the time stale.
- * The first read finds an asleep station (no reply: asleepOnExhaustion)
- * before anything is written, and times the link: the time is sent ahead by
- * half its round trip, the one-way delay if both ways take as long, at most
- * MAX_AHEAD_MS, and not at all when no read was quick. A write never
- * confirmed throws ClockWriteUnknownError, with a read-back if one works. */
+ * minus the computer's clock, taken at the public call, so neither the mode
+ * switch nor a retry makes the time stale. The first read finds an asleep
+ * station (no reply: asleepOnExhaustion) before anything is written, and
+ * times the link: the time is sent ahead by half its round trip, the one-way
+ * delay if both ways take as long, at most MAX_AHEAD_MS, and not at all when
+ * no read was quick. A read-back more than CORRECT_ABOVE_MS off is corrected
+ * once, when the write and the read were quick and their round trips can
+ * explain the error (a station applying the time late, as the BSM8 seemed
+ * to in T21). */
 async function writeTime(
   send: CoupledSend,
   lead: number,
@@ -158,17 +183,21 @@ async function writeTime(
 ): Promise<StationTime> {
   const { uncertaintyMs: roundTrip } = await readQuick(send, now, asleepOnExhaustion);
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.min(roundTrip / 2, MAX_AHEAD_MS);
-  try {
-    const [reply = []] = await send(() => ({
-      command: proto.cmd.SET_TIME,
-      parameters: date2arr(new Date(now() + lead + ahead)),
-    }));
-    if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
-  } catch (writeError) {
-    // The station may have set its clock and lost the reply: read it back.
-    const readBack = await readQuick(send, now).catch(() => undefined);
-    throw new ClockWriteUnknownError(writeError, readBack);
-  }
+  const writeTrip = await writeOnce(send, lead + ahead, now);
+  const back = await readQuick(send, now);
+  const error = back.offsetMs - lead;
+  // shortcut: against the reply's arrival, the error includes the reply's way
+  // back, so a correction leaves the station that much ahead; fine while that
+  // way stays under CORRECT_ABOVE_MS (T21 coupled: some 25 ms). A USB capture
+  // would show it for the direct station.
+  if (
+    Math.abs(error) <= CORRECT_ABOVE_MS ||
+    writeTrip > LONG_READ_MS ||
+    back.uncertaintyMs > LONG_READ_MS ||
+    Math.abs(error) > writeTrip + back.uncertaintyMs
+  )
+    return back;
+  await writeOnce(send, lead + ahead - error, now);
   return readQuick(send, now);
 }
 

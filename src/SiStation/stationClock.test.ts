@@ -573,7 +573,64 @@ describe('station clock, precision over a slow link', () => {
       const t = await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
       assert.ok(Math.abs(s.truth) <= 4, `${set.name}: the station is left ${s.truth} ms off`);
       assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
+      // Read back some 20-28 ms behind (the way back), under 30: not corrected.
+      assert.equal(s.ahead.length, 1, set.name);
     }
+  });
+});
+
+describe('station clock, set corrected from the read-back', () => {
+  // Like the BSM8 in T21: 125 ms pass before the station reads or sets its
+  // clock, and it lands 60 ms behind after the first write.
+  const slowStation = () =>
+    linkedStation(
+      (c) => (c === proto.cmd.SET_MS ? 4 : 125),
+      () => 4
+    );
+
+  test('a station that sets its clock late is corrected once', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      const s = slowStation();
+      const t = await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
+      // Left the reply's 4 ms ahead, plus up to two 1/256 s steps.
+      assert.ok(Math.abs(s.truth) <= 12, `${set.name}: the station is left ${s.truth} ms off`);
+      assert.equal(s.ahead.length, 2, set.name);
+      assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
+    }
+  });
+
+  test('corrects towards the date asked for, not the computer clock', async () => {
+    const s = slowStation();
+    const hour = 3_600_000;
+    await setStationTime(new SiMainStation(s.transport), new Date(s.clock + hour), s.options);
+    assert.ok(Math.abs(s.truth - hour) <= 12, `left ${s.truth - hour} ms off`);
+  });
+
+  test('a slow read-back does not correct the clock', async () => {
+    // Set right on arrival, but every read after the write comes back 400 ms late.
+    const s = linkedStation(
+      (c) => (c === proto.cmd.GET_TIME ? 60 : 40),
+      (c, nth) => (c === proto.cmd.GET_TIME ? (nth === 0 ? 20 : 400) : 40)
+    );
+    await setStationTime(new SiMainStation(s.transport), new Date(s.clock), s.options);
+    assert.ok(Math.abs(s.truth) <= 4, `the station is left ${s.truth} ms off`);
+    assert.equal(s.ahead.length, 1);
+  });
+
+  test('an error the link cannot explain is left alone', async () => {
+    // A station that keeps its clock 1 s behind whatever it is sent.
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters) => {
+      clock += 10;
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME)
+        return timeReply(command, date2arr(new Date(clock - 1000)));
+      return undefined;
+    });
+    const t = await setStationTime(new SiMainStation(transport), SAT_PM, { now: () => clock });
+    assert.equal(transport.sent.filter((c) => c.command === proto.cmd.SET_TIME).length, 1);
+    assert.ok(t.offsetMs <= -1000, String(t.offsetMs));
   });
 });
 
