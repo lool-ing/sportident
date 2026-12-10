@@ -13,6 +13,8 @@
 //     'cardInserted', awaits card.read() (which calls back into sendMessage for
 //     GET_SI5 / GET_SI8 — WAKEUP prepended by the multiplexer automatically),
 //     emits 'cardRead'. SI_REM emits 'cardRemoved'.
+//   - readCards() shares oneAtATime with the clock and coupled operations, so
+//     its SET_MS(0x4D) cannot land inside one of them.
 //   - Opt-in confirmReads: the ACK (the station's beep) waits for the
 //     cardRead listener to call confirm, so an app can store the read first.
 //   - Listeners are typed by SiMainStationEvents.
@@ -38,6 +40,7 @@ import {
   StationMode,
 } from './BaseSiStation.ts';
 import { SiTargetMultiplexer } from './SiTargetMultiplexer.ts';
+import { oneAtATime } from './readBackup.ts';
 import { NakError, SendTimeoutError } from '../transport/errors.ts';
 import type { ConnectionState, ISiMainStation, SiMainStationEvents } from './ISiMainStation.ts';
 
@@ -148,8 +151,15 @@ export class SiMainStation
    * After this resolves, the station spontaneously emits SI5_DET / SI8_DET /
    * SI_REM frames; subscribers to 'cardInserted' / 'cardRead' / 'cardRemoved'
    * see them via the multiplexer's 'message' event path.
+   *
+   * Runs through oneAtATime, so it never switches the reader to direct mode in
+   * the middle of a clock or coupled operation on this station.
    */
-  async readCards(): Promise<void> {
+  readCards(): Promise<void> {
+    return oneAtATime(this, () => this._readCards());
+  }
+
+  private async _readCards(): Promise<void> {
     this.ackedCardNumber = undefined;
     this.unackedCard = undefined;
     this._emitState('opening');

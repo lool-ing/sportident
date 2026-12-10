@@ -332,6 +332,51 @@ describe('station clock, restoring direct mode', () => {
   });
 });
 
+describe('station clock and the readout handshake', () => {
+  test('readCards started during a coupled set waits for it, and SET_TIME reaches the coupled station', async () => {
+    // The reader switches mode when SET_MS arrives; who answers depends on it:
+    // the coupled station is code 2, the reader itself code 31.
+    let mode: number = proto.P_MS_DIRECT;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const modeAt: { [command: number]: number } = {};
+    const transport: FakeTransport = new FakeTransport((command, parameters, nth) => {
+      const code = mode === proto.P_MS_REMOTE ? 0x02 : 0x1f;
+      if (command === proto.cmd.SET_MS) {
+        mode = parameters[0]!;
+        // Pause the coupled set after the switch: hold the first reply.
+        if (mode !== proto.P_MS_REMOTE || nth > 0) return msReply(parameters);
+        void held.then(() => transport.emit('data', msReply(parameters)));
+        return undefined;
+      }
+      modeAt[command] = mode;
+      if (command === proto.cmd.SET_TIME || command === proto.cmd.GET_TIME)
+        return frame(command, [0x00, code, ...SAT_PM_BYTES]);
+      if (command === proto.cmd.GET_SYS_VAL)
+        return frame(command, [0x00, code, 0x00, ...new Array<number>(128).fill(0)]);
+      if (command === proto.cmd.SET_SYS_VAL) return frame(command, [0x00, code, parameters[0]!]);
+      return undefined;
+    });
+    const station = new SiMainStation(transport);
+
+    const set = setCoupledStationTime(station, SAT_PM, { sleep: noSleep });
+    while (transport.sent.length === 0) await new Promise(setImmediate);
+    const handshake = station.readCards();
+    await new Promise((resolve) => setTimeout(resolve, 50)); // readCards gets its chance
+    release();
+    const [t] = await Promise.all([set, handshake]);
+
+    assert.equal(modeAt[proto.cmd.SET_TIME], proto.P_MS_REMOTE);
+    assert.equal(t.stationCode, 2);
+    const { SET_MS, SET_TIME, GET_TIME, GET_SYS_VAL } = proto.cmd;
+    assert.deepEqual(
+      transport.sent.slice(0, 6).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
+      [proto.P_MS_REMOTE, SET_TIME, GET_TIME, proto.P_MS_DIRECT, proto.P_MS_DIRECT, GET_SYS_VAL]
+    );
+    assert.equal(modeAt[GET_SYS_VAL], proto.P_MS_DIRECT);
+  });
+});
+
 describe('station clock, set', () => {
   test('takes the time to set at the call, before the reader switches mode', async () => {
     for (const set of [setStationTime, setCoupledStationTime]) {
