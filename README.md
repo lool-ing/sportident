@@ -202,7 +202,7 @@ card.
   `--serial <path>` picks the port (or `LOOL_DEVICE`). It leaves the
   station's mode and settings alone. The station keeps local time. Exit
   code 2: done, but not all of it confirmed (the set, the reader's direct
-  mode afterwards, or the time, when every read took over 250 ms); the
+  mode afterwards, or the time, when no read came back within 250 ms); the
   warning says which.
 
 All three print `--help`.

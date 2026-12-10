@@ -54,7 +54,7 @@ Exit codes:
   1   Failed.
   2   Done, but not all of it confirmed: see the warning. Either the station
       did not confirm the set (its clock is read back), the reader did not
-      confirm direct mode afterwards (run --show), or every read took over
+      confirm direct mode afterwards (run --show), or no read came back within
       ${LONG_READ_MS} ms (a long delay: run it again).
 `;
 
