@@ -212,6 +212,16 @@ describe('station clock, set', () => {
     }
   });
 
+  test('refuses a date the station cannot hold before sending anything', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      for (const date of [new Date(NaN), new Date(1999, 11, 31), new Date(2100, 0, 1)]) {
+        const transport = new FakeTransport(() => undefined);
+        await assert.rejects(set(new SiMainStation(transport), date), RangeError);
+        assert.deepEqual(transport.sent, []);
+      }
+    }
+  });
+
   test('a direct and a coupled set on one reader run one after the other', async () => {
     const transport = new FakeTransport((command, parameters) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);

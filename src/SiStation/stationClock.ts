@@ -85,6 +85,16 @@ async function readTime(
   };
 }
 
+/** `date` minus the computer's clock; throws before anything is sent when the
+ * station cannot hold the date (it keeps a two-digit year, read as 20yy). */
+function leadOf(date: Date, now: () => number): number {
+  const year = date.getFullYear();
+  if (!(year >= 2000 && year <= 2099)) {
+    throw new RangeError(`a station clock holds 2000-2099, not ${date.toString()}`);
+  }
+  return date.getTime() - now();
+}
+
 /** SET_TIME, then read the clock back. `lead` is the time to set minus the
  * computer's clock, taken at the public call: each attempt sends now + lead,
  * so neither the mode switch nor a retry makes the time stale. */
@@ -125,7 +135,7 @@ export async function setStationTime(
   options: ClockOptions = {}
 ): Promise<StationTime> {
   const now = options.now ?? Date.now;
-  const lead = date.getTime() - now();
+  const lead = leadOf(date, now);
   return oneAtATime(station, async () => writeTime(await direct(station), lead, now));
 }
 
@@ -149,6 +159,6 @@ export async function setCoupledStationTime(
   options: CoupledClockOptions = {}
 ): Promise<StationTime> {
   const now = options.now ?? Date.now;
-  const lead = date.getTime() - now();
+  const lead = leadOf(date, now);
   return withCoupledStation(station, options, (send) => writeTime(send, lead, now, true));
 }
