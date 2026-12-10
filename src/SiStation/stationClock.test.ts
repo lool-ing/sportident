@@ -1,0 +1,235 @@
+// Authored for lool. Not ported from upstream.
+//
+// Station clock: GET_TIME (0xF7) and SET_TIME (0xF6), direct and through a
+// coupled station. Synthetic replies go through a fake transport into the real
+// SiMainStation and multiplexer, so the frame offsets are the wire's.
+
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+
+import { proto } from '../constants.ts';
+import { render } from '../siProtocol.ts';
+import type { ISerialTransport } from '../transport/ISerialTransport.ts';
+import { SiMainStation } from './SiMainStation.ts';
+import { CoupledStationAsleepError } from './readBackup.ts';
+import {
+  getCoupledStationTime,
+  getStationTime,
+  setCoupledStationTime,
+  setStationTime,
+} from './stationClock.ts';
+
+interface Sent {
+  command: number;
+  parameters: number[];
+}
+type Reply = number[] | 'nak' | undefined;
+
+/** Answers each command with `reply(command, parameters, nth)`; nth counts
+ * earlier sends of the same command. */
+class FakeTransport extends EventEmitter implements ISerialTransport {
+  sent: Sent[] = [];
+  private reply: (command: number, parameters: number[], nth: number) => Reply;
+  constructor(reply: (command: number, parameters: number[], nth: number) => Reply) {
+    super();
+    this.reply = reply;
+  }
+  open(): Promise<void> {
+    return Promise.resolve();
+  }
+  send(bytes: number[]): Promise<void> {
+    // [WAKEUP, STX, cmd, len, ...params, CRC1, CRC0, ETX]
+    const command = bytes[2]!;
+    const parameters = bytes.slice(4, 4 + bytes[3]!);
+    const nth = this.sent.filter((s) => s.command === command).length;
+    this.sent.push({ command, parameters });
+    const r = this.reply(command, parameters, nth);
+    if (r !== undefined) setImmediate(() => this.emit('data', r === 'nak' ? [proto.NAK] : r));
+    return Promise.resolve();
+  }
+  close(): Promise<void> {
+    setImmediate(() => this.emit('close'));
+    return Promise.resolve();
+  }
+}
+
+const frame = (command: number, parameters: number[]): number[] => render({ command, parameters });
+const msReply = (p: number[]) => frame(proto.cmd.SET_MS, [0x00, 0x01, p[0]!]);
+/** A GET_TIME or SET_TIME reply from station 31: CN1 CN0 + the 7 time bytes. */
+const timeReply = (command: number, time: number[]) => frame(command, [0x00, 0x1f, ...time]);
+
+// Local-time dates, so the bytes do not depend on the time zone the tests run in.
+// 2026-12-12 is a Saturday.
+const SAT_PM = new Date(2026, 11, 12, 13, 5, 7, 500);
+// Saturday pm: weekday 6 << 1 | pm; 1 h 5 min 7 s = 3907 s = 0x0F43; 0.5 s = 128/256.
+const SAT_PM_BYTES = [26, 12, 12, 0x0d, 0x0f, 0x43, 0x80];
+
+const commands = (t: FakeTransport) => t.sent.map((s) => s.command);
+const noSleep = (): Promise<void> => Promise.resolve();
+
+describe('station clock, direct', () => {
+  test('getStationTime claims direct mode, then decodes GET_TIME against the midpoint', async () => {
+    let clock = new Date(2026, 11, 12, 13, 5, 4, 375).getTime();
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_TIME) {
+        assert.deepEqual(parameters, []);
+        clock += 20; // the reply takes 20 ms
+        return timeReply(command, SAT_PM_BYTES);
+      }
+      return undefined;
+    });
+    const station = new SiMainStation(transport);
+
+    const t = await getStationTime(station, { now: () => clock });
+
+    assert.deepEqual(transport.sent, [
+      { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
+      { command: proto.cmd.GET_TIME, parameters: [] },
+    ]);
+    assert.equal(t.time.getTime(), SAT_PM.getTime());
+    assert.equal(t.weekday, 6);
+    assert.equal(t.stationCode, 31);
+    // Computer time at the midpoint is 13:05:04.385, the station says 13:05:07.500.
+    assert.equal(t.offsetMs, 3115);
+    assert.equal(t.uncertaintyMs, 10);
+  });
+
+  test('setStationTime writes weekday, am/pm and sub-seconds', async () => {
+    const cases: [Date, number[]][] = [
+      [SAT_PM, SAT_PM_BYTES],
+      // Sunday am: weekday 0; 1 s; 0.25 s = 64/256.
+      [new Date(2026, 11, 13, 0, 0, 1, 250), [26, 12, 13, 0x00, 0x00, 0x01, 64]],
+      // Noon is pm with 0 s in the half day.
+      [new Date(2026, 11, 12, 12, 0, 0, 0), [26, 12, 12, 0x0d, 0x00, 0x00, 0]],
+      // Friday 23:59:59.996: pm, 43199 s = 0xA8BF, floor(0.996 * 256) = 254.
+      [new Date(2026, 11, 11, 23, 59, 59, 996), [26, 12, 11, 0x0b, 0xa8, 0xbf, 254]],
+    ];
+    for (const [date, bytes] of cases) {
+      const clock = date.getTime();
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+        if (command === proto.cmd.GET_TIME) return timeReply(command, bytes);
+        return undefined;
+      });
+      await setStationTime(new SiMainStation(transport), date, { now: () => clock });
+      assert.deepEqual(
+        transport.sent.find((s) => s.command === proto.cmd.SET_TIME)?.parameters,
+        bytes,
+        date.toString()
+      );
+    }
+  });
+
+  test('setStationTime reads the clock back and returns its offset', async () => {
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME) {
+        clock += 8;
+        // 13:05:07.5390625 (138/256 s): 35 ms ahead of the midpoint 13:05:07.504.
+        return timeReply(command, [26, 12, 12, 0x0d, 0x0f, 0x43, 138]);
+      }
+      return undefined;
+    });
+
+    const t = await setStationTime(new SiMainStation(transport), SAT_PM, { now: () => clock });
+
+    assert.deepEqual(commands(transport), [
+      proto.cmd.SET_MS,
+      proto.cmd.SET_TIME,
+      proto.cmd.GET_TIME,
+    ]);
+    assert.equal(t.offsetMs, 35);
+    assert.equal(t.uncertaintyMs, 4);
+  });
+
+  test('reads a two-digit year as 20yy and rejects an impossible date', async () => {
+    const station = (time: number[]) =>
+      new SiMainStation(
+        new FakeTransport((command, parameters) => {
+          if (command === proto.cmd.SET_MS) return msReply(parameters);
+          if (command === proto.cmd.GET_TIME) return timeReply(command, time);
+          return undefined;
+        })
+      );
+
+    // A clock set a year ahead is 2027, not 1927.
+    const ahead = await getStationTime(station([27, 1, 2, 0x0a, 0x00, 0x00, 0]));
+    assert.equal(ahead.time.getFullYear(), 2027);
+
+    await assert.rejects(
+      getStationTime(station([26, 0, 12, 0x0d, 0x0f, 0x43, 0])),
+      /no valid time.*1a 00 0c 0d 0f 43 00/i
+    );
+  });
+});
+
+describe('station clock, coupled', () => {
+  test('getCoupledStationTime: remote mode, retried GET_TIME, direct mode again', async () => {
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_TIME)
+        return nth === 0 ? 'nak' : timeReply(command, SAT_PM_BYTES);
+      return undefined;
+    });
+
+    const t = await getCoupledStationTime(new SiMainStation(transport), { sleep: noSleep });
+
+    assert.deepEqual(transport.sent, [
+      { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
+      { command: proto.cmd.GET_TIME, parameters: [] },
+      { command: proto.cmd.GET_TIME, parameters: [] },
+      { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
+    ]);
+    assert.equal(t.time.getTime(), SAT_PM.getTime());
+  });
+
+  test('a retried SET_TIME carries the time of its own attempt, not a stale one', async () => {
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) {
+        if (nth > 0) return timeReply(command, parameters);
+        clock += 1500; // the first attempt is lost after 1.5 s
+        return 'nak';
+      }
+      if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+      return undefined;
+    });
+
+    await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      sleep: noSleep,
+      now: () => clock,
+    });
+
+    const sets = transport.sent.filter((s) => s.command === proto.cmd.SET_TIME);
+    assert.equal(sets.length, 2);
+    assert.deepEqual(sets[0]!.parameters, SAT_PM_BYTES);
+    // 13:05:09.000: 1.5 s later than the first attempt.
+    assert.deepEqual(sets[1]!.parameters, [26, 12, 12, 0x0d, 0x0f, 0x45, 0x00]);
+    assert.deepEqual(commands(transport).slice(-2), [proto.cmd.GET_TIME, proto.cmd.SET_MS]);
+  });
+
+  test('an unanswering coupled station is reported asleep and direct mode is restored', async () => {
+    const transport = new FakeTransport((command, parameters) =>
+      command === proto.cmd.SET_MS ? msReply(parameters) : undefined
+    );
+
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+        sleep: noSleep,
+        maxRetries: 2,
+        attemptTimeoutMs: 20,
+      }),
+      CoupledStationAsleepError
+    );
+    assert.deepEqual(transport.sent.at(-1), {
+      command: proto.cmd.SET_MS,
+      parameters: [proto.P_MS_DIRECT],
+    });
+  });
+});

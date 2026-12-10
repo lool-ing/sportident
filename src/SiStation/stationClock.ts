@@ -1,0 +1,136 @@
+// Authored for lool. Not ported from upstream.
+//
+// A station's clock: GET_TIME (0xF7) and SET_TIME (0xF6), on the station in
+// the USB port or, through it, on a station coupled on top of it.
+//
+// Facts from SPORTident's PC Programmer's Guide 5 (BS7/8 instructions): both
+// replies carry CN1 CN0 and then 7 bytes, the same layout SET_TIME sends:
+// year (2 digits), month, day, a day byte (bits 3-1 weekday, 0 = Sunday; bit 0
+// pm), seconds in the half day (2 bytes, big-endian) and 1/256 s. date2arr
+// writes that layout. The station keeps local wall-clock time, no time zone.
+
+import { proto } from '../constants.ts';
+import { arr2date, date2arr } from '../siProtocol.ts';
+import type { ISiStation } from './ISiStation.ts';
+import { withCoupledStation, type CoupledReadOptions, type CoupledSend } from './readBackup.ts';
+
+/** A station's clock as read, against this computer's clock. */
+export interface StationTime {
+  /** The station's time, read as local time on this computer. */
+  time: Date;
+  /** The weekday the station keeps (0 Sunday … 6 Saturday, 7 none). It can
+   * disagree with `time.getDay()` on a clock set without one. */
+  weekday: number;
+  /** Code number from the reply (CN1 CN0): tells which station answered. */
+  stationCode: number;
+  /** Station minus computer in ms, at the midpoint of the request that read
+   * the clock. Positive: the station is ahead. */
+  offsetMs: number;
+  /** Half that request's round trip: `offsetMs` is good to ± this. */
+  uncertaintyMs: number;
+}
+
+export interface ClockOptions {
+  /** The computer's clock (tests inject one). Default: Date.now. */
+  now?: () => number;
+}
+
+export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
+
+// arr2date takes the century that puts the year at or before `asOf`; with
+// 2099 a station clock set ahead reads 20yy, not 19yy.
+const AS_OF_2099 = new Date(Date.UTC(2099, 11, 31));
+
+const hex = (bytes: number[]): string =>
+  bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+
+/** GET_TIME, timed from the attempt that got the reply. */
+async function readTime(
+  send: CoupledSend,
+  now: () => number,
+  asleepOnExhaustion = false
+): Promise<StationTime> {
+  let sentAt = 0;
+  const [frame = []] = await send(() => {
+    sentAt = now();
+    return { command: proto.cmd.GET_TIME, parameters: [] };
+  }, asleepOnExhaustion);
+  const receivedAt = now();
+  // Frame: [cmd, len, CN1, CN0, 7 time bytes].
+  const bytes = frame.slice(4, 11);
+  const time = bytes.length === 7 ? arr2date(bytes, AS_OF_2099) : undefined;
+  if (!time) throw new Error(`station sent no valid time: ${hex(bytes)}`);
+  return {
+    time,
+    weekday: (bytes[3]! >> 1) & 0x07,
+    stationCode: (frame[2]! << 8) | frame[3]!,
+    offsetMs: time.getTime() - (sentAt + receivedAt) / 2,
+    uncertaintyMs: (receivedAt - sentAt) / 2,
+  };
+}
+
+/** SET_TIME, then read the clock back. `date` is the time to set as of the
+ * call; each attempt sends it advanced by the time gone since, so a retry
+ * does not set a stale time. */
+async function writeTime(
+  send: CoupledSend,
+  date: Date,
+  now: () => number,
+  asleepOnExhaustion = false
+): Promise<StationTime> {
+  const lead = date.getTime() - now();
+  await send(
+    () => ({ command: proto.cmd.SET_TIME, parameters: date2arr(new Date(now() + lead)) }),
+    asleepOnExhaustion
+  );
+  return readTime(send, now);
+}
+
+/** Sends to the station in the USB port, after claiming direct mode (as
+ * readCards does) so the answer cannot come from a coupled station. */
+async function direct(station: ISiStation): Promise<CoupledSend> {
+  await station.sendMessage({ command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] });
+  return (message) => station.sendMessage(typeof message === 'function' ? message() : message);
+}
+
+/** Read the clock of the station in the USB port. */
+export async function getStationTime(
+  station: ISiStation,
+  options: ClockOptions = {}
+): Promise<StationTime> {
+  return readTime(await direct(station), options.now ?? Date.now);
+}
+
+/** Set the clock of the station in the USB port to `date` (normally
+ * `new Date()`), read it back and return its offset from this computer. */
+export async function setStationTime(
+  station: ISiStation,
+  date: Date,
+  options: ClockOptions = {}
+): Promise<StationTime> {
+  return writeTime(await direct(station), date, options.now ?? Date.now);
+}
+
+/** Read the clock of a station coupled on top of the one in the USB port
+ * (remote mode, §2.5 retries, direct mode again afterwards). Throws
+ * CoupledStationAsleepError when the coupled station never answers. */
+export async function getCoupledStationTime(
+  station: ISiStation,
+  options: CoupledClockOptions = {}
+): Promise<StationTime> {
+  return withCoupledStation(station, options, (send) =>
+    readTime(send, options.now ?? Date.now, true)
+  );
+}
+
+/** Set the clock of a coupled station to `date`, read it back and return its
+ * offset from this computer. Like getCoupledStationTime otherwise. */
+export async function setCoupledStationTime(
+  station: ISiStation,
+  date: Date,
+  options: CoupledClockOptions = {}
+): Promise<StationTime> {
+  return withCoupledStation(station, options, (send) =>
+    writeTime(send, date, options.now ?? Date.now, true)
+  );
+}

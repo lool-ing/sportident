@@ -109,3 +109,12 @@ export {
   MAX_ITERATIONS,
 } from './SiStation/readBackup.ts';
 export type { BackupRecord, CoupledReadOptions } from './SiStation/readBackup.ts';
+
+// --- Station clock (GET_TIME / SET_TIME, direct or coupled) --------------------
+export {
+  getStationTime,
+  setStationTime,
+  getCoupledStationTime,
+  setCoupledStationTime,
+} from './SiStation/stationClock.ts';
+export type { StationTime, ClockOptions, CoupledClockOptions } from './SiStation/stationClock.ts';
