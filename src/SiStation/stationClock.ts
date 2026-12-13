@@ -82,6 +82,20 @@ export class ClockWriteUnknownError extends Error {
   }
 }
 
+/** SET_TIME was confirmed, so the clock is set, but reading it back failed:
+ * there is no offset to show. `cause` is why the read-back failed. */
+export class ClockReadBackError extends Error {
+  readonly written = true;
+  constructor(cause: unknown) {
+    super(
+      `the station confirmed SET_TIME, but reading the clock back failed ` +
+        `(${cause instanceof Error ? cause.message : String(cause)})`,
+      { cause }
+    );
+    this.name = 'ClockReadBackError';
+  }
+}
+
 // arr2date takes the century that puts the year at or before `asOf`; with
 // 2099 a station clock set ahead reads 20yy, not 19yy.
 const AS_OF_2099 = new Date(Date.UTC(2099, 11, 31));
@@ -260,13 +274,7 @@ async function writeTime(
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
     readQuick(send, now).catch((e: unknown) => {
-      const why = e instanceof Error ? e.message : String(e);
-      throw new Error(
-        `the station confirmed SET_TIME, but reading the clock back failed (${why})`,
-        {
-          cause: e,
-        }
-      );
+      throw new ClockReadBackError(e);
     });
   const writeTrip = await writeOnce(send, lead + ahead, now);
   const back = await readBack();
