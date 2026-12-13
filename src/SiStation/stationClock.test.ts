@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { proto } from '../constants.ts';
 import { arr2date, date2arr, render } from '../siProtocol.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
+import type { ISiStation } from './ISiStation.ts';
 import { StationMode } from './BaseSiStation.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
@@ -507,6 +508,27 @@ describe('station clock, a lost write reply', () => {
     assert.equal(err.before?.time.getTime(), SAT_PM.getTime());
     assert.match(err.message, /confirmed SET_TIME, but reading the clock back failed/);
     assert.ok(err.cause instanceof Error);
+  });
+
+  test('a read-back failing with an odd value still leaves the write unknown', async () => {
+    // A transport may reject with anything, here an object String() cannot convert.
+    let reads = 0;
+    const station: ISiStation = {
+      sendMessage(m) {
+        if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+        const { command, parameters: p } = m;
+        if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 31, p[0]!]]);
+        if (command === proto.cmd.SET_TIME) return Promise.reject(new Error('no reply'));
+        if (reads++ === 0) return Promise.resolve([[command, 9, 0, 31, ...SAT_PM_BYTES]]);
+        return Promise.reject(Object.create(null) as unknown);
+      },
+    };
+    const err: unknown = await setStationTime(station, SAT_PM).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ClockWriteUnknownError, String(err));
+    assert.match(String((err.cause as Error).message), /no reply/);
   });
 
   test('the write reply and the read-back are both lost: unknown write, no read-back', async () => {
