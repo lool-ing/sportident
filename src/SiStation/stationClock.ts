@@ -182,11 +182,12 @@ async function sample(send: CoupledSend, now: () => number): Promise<Sample> {
 async function quickSample(send: CoupledSend, now: () => number, code?: number): Promise<Sample> {
   let best = await sample(send, now);
   // Every reply, not only the quickest kept, must come from one station.
-  // Any reply long enough to carry CN1 CN0, valid or not, names the station.
-  const station = code ?? (best.frame.length >= 4 ? codeOf(best.frame) : undefined);
+  // The first reply long enough to carry CN1 CN0, valid or not, names the station.
+  let station = code;
   const check = (s: Sample) => {
-    if (station !== undefined && s.frame.length >= 4)
-      assertStation(station, codeOf(s.frame), 'GET_TIME');
+    if (s.frame.length < 4) return;
+    station ??= codeOf(s.frame);
+    assertStation(station, codeOf(s.frame), 'GET_TIME');
   };
   check(best);
   let last = best;

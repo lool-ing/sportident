@@ -1051,24 +1051,32 @@ describe('station clock, coupled', () => {
     assert.ok(!commands(transport).includes(proto.cmd.SET_TIME));
   });
 
-  test('direct, a first reply of the wrong length still names the station', async () => {
-    // Station 31, 8 bytes in 300 ms; station 2 in 350 ms; station 31 in 20 ms.
-    let clock = SAT_PM.getTime();
-    const transport = new FakeTransport((command, parameters, nth) => {
-      if (command === proto.cmd.SET_MS) return msReply(parameters);
-      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
-      if (command === proto.cmd.GET_TIME) {
-        clock += [300, 350][nth] ?? 20;
-        if (nth === 0) return frame(command, [0x00, 0x1f, ...SAT_PM_BYTES.slice(1)]);
-        return frame(command, [0x00, nth === 1 ? 0x02 : 0x1f, ...SAT_PM_BYTES]);
+  test('direct, the first reply with a code names the station, whatever its length', async () => {
+    // A first reply of 8 bytes from 31, or none of a code at all, in 300 ms;
+    // then station 31 in 350 ms and station 2 in 20 ms, or 2 then 31.
+    for (const first of [[0x00, 0x1f, ...SAT_PM_BYTES.slice(1)], []]) {
+      for (const codes of [
+        [0x1f, 0x02],
+        [0x02, 0x1f],
+      ]) {
+        let clock = SAT_PM.getTime();
+        const transport = new FakeTransport((command, parameters, nth) => {
+          if (command === proto.cmd.SET_MS) return msReply(parameters);
+          if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+          if (command === proto.cmd.GET_TIME) {
+            clock += [300, 350][nth] ?? 20;
+            if (nth === 0) return frame(command, first);
+            return frame(command, [0x00, codes[nth - 1]!, ...SAT_PM_BYTES]);
+          }
+          return undefined;
+        });
+        await assert.rejects(
+          setStationTime(new SiMainStation(transport), SAT_PM, { now: () => clock }),
+          /answered GET_TIME/
+        );
+        assert.ok(!commands(transport).includes(proto.cmd.SET_TIME), `${first.length} ${codes}`);
       }
-      return undefined;
-    });
-    await assert.rejects(
-      setStationTime(new SiMainStation(transport), SAT_PM, { now: () => clock }),
-      /station 2 answered/
-    );
-    assert.ok(!commands(transport).includes(proto.cmd.SET_TIME));
+    }
   });
 
   test('a lost write reply and another station reading back: no read-back to trust', async () => {
