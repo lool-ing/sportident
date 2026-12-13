@@ -76,9 +76,12 @@ Other entry points, all exported from the package root:
   set the clock of the station in the USB port; `getCoupledStationTime`
   and `setCoupledStationTime` do it through a coupled station. The
   coupled calls also return the station's `serialNumber` and `mode`, read
-  from its memory before the clock. `mode` is the raw byte: a `StationMode`
-  value (`Control`, `Start`, `Finish`, `Clear`, `Check`; numbered controls
-  on the bench showed `BeaconControl`, 0x32) or another one. Every reply in
+  from its memory before the clock. `mode` is the raw byte. On six
+  labelled units on the bench its low four bits gave the role (2 control,
+  3 start, 4 finish, 7 Clear, 10 Check), and the numbered controls also
+  had 0x30 set (0x32, `BeaconControl` in `StationMode`). How other
+  settings change the byte is not yet mapped, so a whole-byte match
+  against `StationMode` can miss a unit. Every reply in
   a call must carry the code number of the first one, in a coupled call
   the memory read: another code stops the call, before the write when it
   comes first. A coupled set reads the serial number again after each
@@ -89,17 +92,18 @@ Other entry points, all exported from the package root:
   the serial number once. A station keeps wall-clock time, read and set
   as this computer's local time; pass `{ offsetMin: 120 }` to any of the
   four to use UTC + 120 min (CEST) instead, so a competition on one fixed
-  offset keeps it across a summer time switch. Both return the station's time and its offset from
-  the computer when the reply arrived (stations read their clock as they
-  answer), good to ± the round trip; a set reads it back, and returns the
-  clock as read before the write as `before` (none when it cannot be
-  decoded or timed, such as a clock never set). Tried on a BSM8 and a BSF9
-  before the read-back correction below; the correction, `serialNumber`,
-  `mode`, `before`, `offsetMin` and the code number check are not yet
-  tried on hardware. A coupled call (this one or
-  `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
-  afterwards throws `ReaderModeUnknownError`: its `operation` holds the
-  result (the clock may be set) or the error, its `cause` the reason.
+  offset keeps it across a summer time switch. Both return the station's
+  time and its offset from the computer when the reply arrived (stations
+  read their clock as they answer), good to ± the round trip; a set reads
+  it back, and returns the clock as read before the write as `before`
+  (none when it cannot be decoded or timed, such as a clock never set).
+  Tried on a BSM8 and a BSF9 before the read-back correction below; the
+  correction, `serialNumber`, `mode`, `before`, `offsetMin` and the code
+  and serial number checks are not yet tried on hardware. A coupled call
+  (this one or `readCoupledBackupMemory`) that cannot confirm the
+  reader's direct mode afterwards throws `ReaderModeUnknownError`: its
+  `operation` holds the result (the clock may be set) or the error, its
+  `cause` the reason.
   SET_TIME is sent once, never retried: a retry could reach a unit put on
   the reader meanwhile. A set the station never confirms throws
   `ClockWriteUnknownError` with the clock read back afterwards

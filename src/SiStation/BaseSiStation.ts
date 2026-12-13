@@ -67,9 +67,12 @@ export const FLAG_BITS_74 = {
 } as const;
 
 /** Station-mode byte values (byte 0x71) per upstream `SiStationMode`, which
- * cites SPORTident Config+ for Clear, Check and the beacon modes. Clear and
- * Check match labelled units in __fixtures__/station-info-captures.md; two
- * numbered controls there report 0x32, BeaconControl. */
+ * cites SPORTident Config+ for Clear, Check and the beacon modes. Seen on
+ * hardware (__fixtures__/station-info-captures.md and the bench reader):
+ * Readout, Start, Finish, Clear, Check, and 0x32 on numbered controls. Not
+ * seen: Control, BeaconStart, BeaconFinish, and 0x12, which upstream names
+ * BCControl. How function, AIR+ and radio settings change the byte is not
+ * mapped. */
 export const StationMode = {
   Readout: 0x05,
   Workstation: 0x12,
