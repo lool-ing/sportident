@@ -121,3 +121,6 @@ export {
   setCoupledStationTime,
 } from './SiStation/stationClock.ts';
 export type { StationTime, ClockOptions, CoupledClockOptions } from './SiStation/stationClock.ts';
+
+// --- Station signal (SIGNAL, direct or coupled) --------------------
+export { signal, signalCoupled } from './SiStation/stationSignal.ts';

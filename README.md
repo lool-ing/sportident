@@ -92,6 +92,14 @@ Other entry points, all exported from the package root:
   quickest kept; when none is quick, nothing is added. A read-back more
   than 30 ms off is corrected once, with a second write, when the write
   and the read were quick and their round trips can explain the error.
+- `signal(station, count)` makes the station in the USB port beep `count`
+  times (1-255); `signalCoupled(station, count)` makes a coupled station
+  beep, for example once its clock is set, so the next one can go on the
+  reader. It reads the coupled station's clock first: an asleep station
+  throws `CoupledStationAsleepError` and gets no SIGNAL. A SIGNAL retried
+  after a lost reply beeps again. The station is expected to answer with
+  the count after its code number (`F9 03 CN1 CN0 count`, as sportident.js
+  reads it); a reply without it throws. Not yet tried on hardware.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 

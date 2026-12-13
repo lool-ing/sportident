@@ -1,0 +1,106 @@
+// Authored for lool. Not ported from upstream.
+//
+// SIGNAL (0xF9), direct and through a coupled station: the bytes on the wire,
+// through the real SiMainStation and multiplexer.
+
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+
+import { proto } from '../constants.ts';
+import { render } from '../siProtocol.ts';
+import type { ISerialTransport } from '../transport/ISerialTransport.ts';
+import { SiMainStation } from './SiMainStation.ts';
+import { CoupledStationAsleepError } from './readBackup.ts';
+import { signal, signalCoupled } from './stationSignal.ts';
+
+/** Records the bytes sent; answers each command with `reply(command, parameters)`. */
+class FakeTransport extends EventEmitter implements ISerialTransport {
+  out: number[][] = [];
+  private reply: (command: number, parameters: number[]) => number[] | undefined;
+  constructor(reply: (command: number, parameters: number[]) => number[] | undefined) {
+    super();
+    this.reply = reply;
+  }
+  open(): Promise<void> {
+    return Promise.resolve();
+  }
+  send(bytes: number[]): Promise<void> {
+    this.out.push(bytes);
+    // [WAKEUP, STX, cmd, len, ...params, CRC1, CRC0, ETX]
+    const r = this.reply(bytes[2]!, bytes.slice(4, 4 + bytes[3]!));
+    if (r) setImmediate(() => this.emit('data', r));
+    return Promise.resolve();
+  }
+  close(): Promise<void> {
+    setImmediate(() => this.emit('close'));
+    return Promise.resolve();
+  }
+}
+
+const frame = (command: number, parameters: number[]) => render({ command, parameters });
+/** A station that echoes SET_MS, tells the time, and beeps when `beeps`. */
+const station = (
+  beeps = true,
+  signalReply = (p: number[]) => frame(proto.cmd.SIGNAL, [0x00, 0x1f, p[0]!])
+) =>
+  new FakeTransport((command, parameters) => {
+    if (command === proto.cmd.SET_MS) return frame(command, [0x00, 0x1f, parameters[0]!]);
+    if (command === proto.cmd.GET_TIME)
+      return frame(command, [0x00, 0x1f, 26, 12, 12, 0x0d, 0x0f, 0x43, 0x80]);
+    if (command === proto.cmd.SIGNAL && beeps) return signalReply(parameters);
+    return undefined;
+  });
+const hex = (bytes: number[]) => bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+const commands = (t: FakeTransport) => t.out.map((bytes) => bytes[2]);
+const fast = { sleep: () => Promise.resolve(), maxRetries: 2, attemptTimeoutMs: 20 };
+
+describe('station signal', () => {
+  test('signal claims direct mode, then sends 02 F9 01 <count> CRC 03', async () => {
+    const transport = station();
+    await signal(new SiMainStation(transport), 2);
+    // CRC 14 0A, checked against SPORTident's CRC algorithm.
+    assert.deepEqual(transport.out.map(hex), [
+      'ff 02 f0 01 4d 6d 0a 03',
+      'ff 02 f9 01 02 14 0a 03',
+    ]);
+  });
+
+  test('signalCoupled reads the clock first, then SIGNAL, then direct mode again', async () => {
+    const transport = station();
+    await signalCoupled(new SiMainStation(transport), 1, fast);
+    const { SET_MS, GET_TIME, SIGNAL } = proto.cmd;
+    assert.deepEqual(commands(transport), [SET_MS, GET_TIME, SIGNAL, SET_MS]);
+    assert.equal(hex(transport.out[2]!), 'ff 02 f9 01 01 17 0a 03');
+    assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+  });
+
+  test('an asleep coupled station is reported asleep and gets no SIGNAL', async () => {
+    const transport = new FakeTransport((command, parameters) =>
+      command === proto.cmd.SET_MS ? frame(command, [0x00, 0x1f, parameters[0]!]) : undefined
+    );
+    await assert.rejects(
+      signalCoupled(new SiMainStation(transport), 1, fast),
+      CoupledStationAsleepError
+    );
+    assert.ok(!commands(transport).includes(proto.cmd.SIGNAL));
+  });
+
+  test('a reply without the count is an error', async () => {
+    const transport = station(true, () => frame(proto.cmd.SIGNAL, [0x00, 0x1f, 0x05]));
+    await assert.rejects(
+      signal(new SiMainStation(transport), 2),
+      /SIGNAL reply.*count 2: f9 03 00 1f 05/
+    );
+  });
+
+  test('refuses a count that does not fit, before sending anything', async () => {
+    for (const count of [0, 256, 1.5, NaN]) {
+      for (const run of [signal, signalCoupled]) {
+        const transport = station();
+        await assert.rejects(run(new SiMainStation(transport), count), RangeError);
+        assert.deepEqual(transport.out, [], `${run.name} ${count}`);
+      }
+    }
+  });
+});
