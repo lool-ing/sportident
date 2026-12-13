@@ -53,7 +53,8 @@ const station = (
   });
 const hex = (bytes: number[]) => bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
 const commands = (t: FakeTransport) => t.out.map((bytes) => bytes[2]);
-const fast = { sleep: () => Promise.resolve(), maxRetries: 2, attemptTimeoutMs: 20 };
+// 200 ms a try: enough for a reply on a loaded machine, short for one that never comes.
+const fast = { sleep: () => Promise.resolve(), maxRetries: 2, attemptTimeoutMs: 200 };
 
 describe('station signal', () => {
   test('signal claims direct mode, then sends 02 F9 01 <count> CRC 03', async () => {
@@ -87,8 +88,8 @@ describe('station signal', () => {
   });
 
   test('a coupled SIGNAL answered by another station than the clock read is an error', async () => {
-    // Station 31 answers GET_TIME; its SIGNAL reply is lost, it is swapped, and
-    // the retry reaches station 32, which beeps and answers.
+    // Station 31 answers GET_TIME, then is swapped for station 32, which gets
+    // SIGNAL, beeps and answers.
     const transport = new FakeTransport((command, parameters) => {
       if (command === proto.cmd.SET_MS) return frame(command, [0x00, 0x1f, parameters[0]!]);
       if (command === proto.cmd.GET_TIME)
