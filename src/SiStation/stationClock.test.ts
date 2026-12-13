@@ -574,7 +574,9 @@ describe('station clock, reply length', () => {
  * counts here), then `back` ms before its reply arrives. */
 function linkedStation(
   to: (command: number, nth: number) => number,
-  back: (command: number, nth: number) => number
+  back: (command: number, nth: number) => number,
+  /** SET_TIME `nth` is refused (NAK) and not applied. */
+  refuse: (nth: number) => boolean = () => false
 ) {
   /** `ahead`: each SET_TIME's time minus the computer's clock as it was sent. */
   const s = { clock: SAT_PM.getTime(), truth: 0, ahead: [] as number[] };
@@ -584,7 +586,8 @@ function linkedStation(
     s.clock += to(command, nth);
     let reply: Reply;
     if (command === proto.cmd.SET_MS) reply = msReply(parameters);
-    if (command === proto.cmd.SET_TIME) {
+    if (command === proto.cmd.SET_TIME && refuse(nth)) reply = 'nak';
+    else if (command === proto.cmd.SET_TIME) {
       s.truth = written() - s.clock;
       reply = timeReply(command, parameters);
     }
@@ -649,10 +652,11 @@ describe('station clock, precision over a slow link', () => {
 describe('station clock, set corrected from the read-back', () => {
   // Like a BSM8 measured on hardware: 125 ms pass before the station reads or sets its
   // clock, and it lands 60 ms behind after the first write.
-  const slowStation = () =>
+  const slowStation = (refuse?: (nth: number) => boolean) =>
     linkedStation(
       (c) => (c === proto.cmd.SET_MS ? 4 : 125),
-      () => 4
+      () => 4,
+      refuse
     );
 
   test('a station that sets its clock late is corrected once', async () => {
@@ -661,6 +665,15 @@ describe('station clock, set corrected from the read-back', () => {
       const t = await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
       // Left the reply's 4 ms ahead, plus up to two 1/256 s steps.
       assert.ok(Math.abs(s.truth) <= 12, `${set.name}: the station is left ${s.truth} ms off`);
+      assert.equal(s.ahead.length, 2, set.name);
+      assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
+    }
+  });
+
+  test('a refused correction leaves the confirmed first write: its read-back is the result', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      const s = slowStation((nth) => nth === 1);
+      const t = await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
       assert.equal(s.ahead.length, 2, set.name);
       assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
     }
@@ -1379,11 +1392,10 @@ describe('station clock, a unit swapped during a coupled set', () => {
   test('a unit put on after a lost write reply never gets SET_TIME', async () => {
     for (const code of [32, 31]) {
       const r = reader({ code: 31, serial: 101, dropWrite: true }, { code, serial: 102 }, 'write');
+      // The serial number is read even when another code fails the read-back.
       await assert.rejects(
         setCoupledStationTime(new SiMainStation(r.transport), SAT_PM, fast),
-        (err: Error) =>
-          (err instanceof ClockWriteUnknownError && err.readBack === undefined) ||
-          err instanceof StationChangedError
+        StationChangedError
       );
       assert.equal(r.got[0]!.length, 1, `code ${code}`);
       assert.deepEqual(r.got[1], [], `code ${code}`);

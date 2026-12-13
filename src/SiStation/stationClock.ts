@@ -424,7 +424,14 @@ async function writeTime(
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
     return withBefore(back);
-  await writeOnce(send, lead + ahead - error, clock, station, verifiedRead);
+  try {
+    await writeOnce(send, lead + ahead - error, clock, station, verifiedRead);
+  } catch (e) {
+    // The first write was confirmed: the clock is set, and the read-back says how well.
+    if (!(e instanceof ClockWriteUnknownError)) throw e;
+    if (e.readBack) return withBefore(e.readBack);
+    throw new ClockReadBackError(e, before);
+  }
   return withBefore(await readBack());
 }
 
