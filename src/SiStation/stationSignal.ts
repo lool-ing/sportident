@@ -22,12 +22,30 @@ function checkCount(count: number): void {
     throw new RangeError(`a station beeps 1-255 times, not ${count}`);
 }
 
-async function beep(send: CoupledSend, count: number): Promise<void> {
-  const [reply = []] = await send({ command: proto.cmd.SIGNAL, parameters: [count] });
-  if (reply[0] !== proto.cmd.SIGNAL || reply[4] !== count) {
-    const got = reply.map((b) => b.toString(16).padStart(2, '0')).join(' ');
-    throw new Error(`the SIGNAL reply does not carry the count ${count}: ${got}`);
-  }
+const hex = (bytes: number[]): string =>
+  bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
+
+/** SIGNAL, once, and its reply [F9, 03, CN1, CN0, count], from station
+ * `code` when given. Not retried: each attempt the station gets beeps. */
+async function beep(send: CoupledSend, count: number, code?: number): Promise<void> {
+  const [reply = []] = await send(
+    { command: proto.cmd.SIGNAL, parameters: [count] },
+    false,
+    true
+  ).catch((e: unknown) => {
+    throw new Error(`no reply to SIGNAL, though the station may have beeped`, { cause: e });
+  });
+  if (reply[0] !== proto.cmd.SIGNAL || reply.length !== 5 || reply[1] !== 3 || reply[4] !== count)
+    throw new Error(
+      `the SIGNAL reply does not carry the count ${count}, though the station may have ` +
+        `beeped: ${hex(reply)}`
+    );
+  // A retry can reach a station put on the reader meanwhile: its beep is not this one's.
+  if (code !== undefined && codeOf(reply) !== code)
+    throw new Error(
+      `station ${codeOf(reply)} answered SIGNAL, not station ${code}: was it swapped?`
+    );
 }
 
 /** Make the station in the USB port beep `count` times (1-255). */
@@ -38,8 +56,8 @@ export async function signal(station: ISiStation, count = 1): Promise<void> {
 
 /** Make a station coupled on top of the one in the USB port beep `count`
  * times. Its clock is read first, so an asleep station throws
- * CoupledStationAsleepError and the link is in step before SIGNAL is sent:
- * a SIGNAL retried after a lost reply beeps again. */
+ * CoupledStationAsleepError and the link is in step before SIGNAL, which is
+ * sent once. A SIGNAL answered by another station than the clock read throws. */
 export async function signalCoupled(
   station: ISiStation,
   count = 1,
@@ -47,7 +65,10 @@ export async function signalCoupled(
 ): Promise<void> {
   checkCount(count);
   return withCoupledStation(station, options, async (send) => {
-    await send({ command: proto.cmd.GET_TIME, parameters: [] }, true);
-    await beep(send, count);
+    const [time = []] = await send({ command: proto.cmd.GET_TIME, parameters: [] }, true);
+    // CN1 CN0 and 7 time bytes; the time itself need not be valid.
+    if (time.length !== 11 || time[1] !== 9)
+      throw new Error(`GET_TIME reply is not 9 bytes: ${hex(time)}`);
+    await beep(send, count, codeOf(time));
   });
 }

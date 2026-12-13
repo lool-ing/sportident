@@ -86,11 +86,52 @@ describe('station signal', () => {
     assert.ok(!commands(transport).includes(proto.cmd.SIGNAL));
   });
 
+  test('a coupled SIGNAL answered by another station than the clock read is an error', async () => {
+    // Station 31 answers GET_TIME; its SIGNAL reply is lost, it is swapped, and
+    // the retry reaches station 32, which beeps and answers.
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return frame(command, [0x00, 0x1f, parameters[0]!]);
+      if (command === proto.cmd.GET_TIME)
+        return frame(command, [0x00, 0x1f, 26, 12, 12, 0x0d, 0x0f, 0x43, 0x80]);
+      if (command === proto.cmd.SIGNAL) return frame(command, [0x00, 0x20, parameters[0]!]);
+      return undefined;
+    });
+    await assert.rejects(signalCoupled(new SiMainStation(transport), 1, fast), /station 32/);
+    assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+  });
+
+  test('a coupled SIGNAL without a reply is sent once, not retried into more beeps', async () => {
+    const transport = station(false);
+    await assert.rejects(signalCoupled(new SiMainStation(transport), 3, fast), /may have beeped/);
+    assert.equal(commands(transport).filter((c) => c === proto.cmd.SIGNAL).length, 1);
+    assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+  });
+
+  test('replies of the wrong length are errors', async () => {
+    // SIGNAL: [F9, 03, CN1, CN0, count] only.
+    for (const reply of [
+      [0x00, 0x1f, 0x02, 0x07],
+      [0x00, 0x1f],
+    ]) {
+      const transport = station(true, () => frame(proto.cmd.SIGNAL, reply));
+      await assert.rejects(signal(new SiMainStation(transport), 2), /SIGNAL reply/);
+    }
+    // The coupled GET_TIME before it: 9 bytes after the length, or no SIGNAL.
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return frame(command, [0x00, 0x1f, parameters[0]!]);
+      if (command === proto.cmd.GET_TIME) return frame(command, []);
+      return undefined;
+    });
+    await assert.rejects(signalCoupled(new SiMainStation(transport), 1, fast), /GET_TIME reply/);
+    assert.ok(!commands(transport).includes(proto.cmd.SIGNAL));
+    assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+  });
+
   test('a reply without the count is an error', async () => {
     const transport = station(true, () => frame(proto.cmd.SIGNAL, [0x00, 0x1f, 0x05]));
     await assert.rejects(
       signal(new SiMainStation(transport), 2),
-      /SIGNAL reply.*count 2: f9 03 00 1f 05/
+      /SIGNAL reply.*count 2.*: f9 03 00 1f 05/
     );
   });
 
