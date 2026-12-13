@@ -1005,6 +1005,48 @@ describe('station clock, coupled', () => {
     }
   });
 
+  test('another station on a slower redo of the first read stops the set before SET_TIME', async () => {
+    // Station 31 answers the first read in 300 ms; station 2 the redos, in 350 ms.
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME) {
+        clock += nth === 0 ? 300 : 350;
+        return frame(command, [0x00, nth === 0 ? 0x1f : 0x02, ...SAT_PM_BYTES]);
+      }
+      return undefined;
+    });
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+        sleep: noSleep,
+        now: () => clock,
+      }),
+      /station 2 answered/
+    );
+    assert.ok(!commands(transport).includes(proto.cmd.SET_TIME));
+  });
+
+  test('a lost write reply and another station reading back: no read-back to trust', async () => {
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_TIME)
+        return frame(command, [0x00, nth === 0 ? 0x1f : 0x02, ...SAT_PM_BYTES]);
+      return undefined; // SET_TIME's reply is lost
+    });
+    const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      sleep: noSleep,
+      maxRetries: 2,
+      attemptTimeoutMs: 20,
+      now: () => SAT_PM.getTime(),
+    }).then(
+      () => assert.fail('resolved although no write was confirmed'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ClockWriteUnknownError, String(err));
+    assert.equal(err.readBack, undefined);
+  });
+
   test('another station after the write: SET_TIME unknown, or a failed read-back', async () => {
     // Station 31 answers the memory read and the first GET_TIME; then station 2.
     const swapped = (at: number) =>
