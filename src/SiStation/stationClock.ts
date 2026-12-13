@@ -97,7 +97,7 @@ export class ClockWriteUnknownError extends Error {
         `(${why(cause)}); ` +
         (readBack
           ? `read back afterwards: ${(readBack.offsetMs / 1000).toFixed(3)} s from the computer`
-          : `reading it back failed too${readError === undefined ? '' : ` (${why(readError)})`}`),
+          : `reading it back failed too${readError instanceof Error ? ` (${readError.message})` : ''}`),
       { cause }
     );
     this.name = 'ClockWriteUnknownError';
