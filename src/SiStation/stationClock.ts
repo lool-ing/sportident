@@ -7,7 +7,8 @@
 // replies carry CN1 CN0 and then 7 bytes, the same layout SET_TIME sends:
 // year (2 digits), month, day, a day byte (bits 3-1 weekday, 0 = Sunday; bit 0
 // pm), seconds in the half day (2 bytes, big-endian) and 1/256 s. date2arr
-// writes that layout. The station keeps local wall-clock time, no time zone.
+// writes that layout. The station keeps wall-clock time, no time zone: the
+// computer's local time, or UTC plus a fixed offset (ClockOptions.offsetMin).
 
 import { proto } from '../constants.ts';
 import { arr2date, date2arr, SI_TIME_CUTOFF } from '../siProtocol.ts';
@@ -23,7 +24,8 @@ import {
 
 /** A station's clock as read, against this computer's clock. */
 export interface StationTime {
-  /** The station's time, read as local time on this computer. */
+  /** The station's time, read as local time on this computer, or as UTC +
+   * `offsetMin` when that option is given. */
   time: Date;
   /** The weekday the station keeps (0 Sunday … 6 Saturday, 7 none). It can
    * disagree with `time.getDay()` on a clock set without one. */
@@ -57,6 +59,23 @@ export interface SetStationTimeResult extends StationTime {
 export interface ClockOptions {
   /** The computer's clock (tests inject one). Default: Date.now. */
   now?: () => number;
+  /** Keep the station at UTC plus this many minutes (120 for CEST) rather
+   * than this computer's local time: a competition on one fixed offset
+   * keeps it across a summer time switch. Whole minutes, under a day. */
+  offsetMin?: number;
+}
+
+/** The computer's clock and the station's offset from UTC (undefined: local time). */
+interface Clock {
+  now: () => number;
+  offsetMin: number | undefined;
+}
+
+/** Throws before anything is sent when `offsetMin` is no offset. */
+function clockOf({ now = Date.now, offsetMin }: ClockOptions): Clock {
+  if (offsetMin !== undefined && !(Number.isInteger(offsetMin) && Math.abs(offsetMin) < 24 * 60))
+    throw new RangeError(`offsetMin is whole minutes under a day, not ${offsetMin}`);
+  return { now, offsetMin };
 }
 
 export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
@@ -162,16 +181,50 @@ async function quickSample(
   return best;
 }
 
-function decode({ frame, receivedAt, sentAt }: Sample): StationTime {
+/** The 7 time bytes for instant `ms` at UTC + `offsetMin` (date2arr's layout). */
+function toStation(ms: number, offsetMin: number): number[] {
+  const d = new Date(ms + offsetMin * 60_000);
+  const hours = d.getUTCHours();
+  const secs = (hours % 12) * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds();
+  return [
+    d.getUTCFullYear() % 100,
+    d.getUTCMonth() + 1,
+    d.getUTCDate(),
+    (d.getUTCDay() << 1) + Math.floor(hours / 12),
+    secs >> 8,
+    secs & 0xff,
+    Math.floor((d.getUTCMilliseconds() * 256) / 1000),
+  ];
+}
+
+/** The instant 7 time bytes name at UTC + `offsetMin`; undefined for an
+ * impossible date, as arr2date. The seconds are checked by the caller. */
+function fromStation(bytes: number[], offsetMin: number): Date | undefined {
+  const [yy = 0, month = 0, day = 0, dayByte = 0, hi = 0, lo = 0, sub = 0] = bytes;
+  const ms = (sub * 1000) / 256;
+  const d = new Date(
+    Date.UTC(2000 + yy, month - 1, day, (dayByte & 1) * 12, 0, (hi << 8) | lo, ms)
+  );
+  // Date.UTC rolls an impossible date over (31 April: 1 May).
+  if (yy > 99 || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return undefined;
+  return new Date(d.getTime() - offsetMin * 60_000);
+}
+
+function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undefined): StationTime {
   const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
-  let time = halfDayOk ? arr2date(bytes, AS_OF_2099) : undefined;
+  let time = !halfDayOk
+    ? undefined
+    : offsetMin === undefined
+      ? arr2date(bytes, AS_OF_2099)
+      : fromStation(bytes, offsetMin);
   if (!time) throw new Error(`station sent no valid time: ${hex(frame)}`);
   // In the hour repeated when summer time ends, the local time names two
   // instants (arr2date gives the first): take the one nearer the computer's.
   const later = new Date(time.getTime() + 3_600_000);
   if (
+    offsetMin === undefined &&
     later.getHours() === time.getHours() &&
     Math.abs(later.getTime() - receivedAt) < Math.abs(time.getTime() - receivedAt)
   )
@@ -208,14 +261,18 @@ async function readInfo(send: CoupledSend): Promise<{ serialNumber: number; mode
 /** The clock, from the quickest of up to 4 reads (see quickSample). */
 const readQuick = async (
   send: CoupledSend,
-  now: () => number,
+  clock: Clock,
   asleepOnExhaustion = false
-): Promise<StationTime> => decode(await quickSample(send, now, asleepOnExhaustion));
+): Promise<StationTime> =>
+  decode(await quickSample(send, clock.now, asleepOnExhaustion), clock.offsetMin);
 
 /** `date` minus the computer's clock; throws before anything is sent when the
  * station cannot hold the date (it keeps a two-digit year, read as 20yy). */
-function leadOf(date: Date, now: () => number): number {
-  const year = date.getFullYear();
+function leadOf(date: Date, { now, offsetMin }: Clock): number {
+  const year =
+    offsetMin === undefined
+      ? date.getFullYear()
+      : new Date(date.getTime() + offsetMin * 60_000).getUTCFullYear();
   if (!(year >= 2000 && year <= 2099)) {
     throw new RangeError(`a station clock holds 2000-2099, not ${date.toString()}`);
   }
@@ -225,18 +282,21 @@ function leadOf(date: Date, now: () => number): number {
 /** SET_TIME of the computer's clock plus `lead`, taken anew per attempt.
  * Returns the round trip from the first attempt. A write never confirmed
  * throws ClockWriteUnknownError, with a read-back if one works. */
-async function writeOnce(send: CoupledSend, lead: number, now: () => number): Promise<number> {
+async function writeOnce(send: CoupledSend, lead: number, clock: Clock): Promise<number> {
+  const { now, offsetMin } = clock;
   let sentAt: number | undefined;
   try {
     const [reply = []] = await send(() => {
       const t = now();
       sentAt ??= t;
-      return { command: proto.cmd.SET_TIME, parameters: date2arr(new Date(t + lead)) };
+      const parameters =
+        offsetMin === undefined ? date2arr(new Date(t + lead)) : toStation(t + lead, offsetMin);
+      return { command: proto.cmd.SET_TIME, parameters };
     });
     if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
   } catch (writeError) {
     // The station may have set its clock and lost the reply: read it back.
-    const readBack = await readQuick(send, now).catch(() => undefined);
+    const readBack = await readQuick(send, clock).catch(() => undefined);
     throw new ClockWriteUnknownError(writeError, readBack);
   }
   return now() - sentAt!;
@@ -255,15 +315,15 @@ async function writeOnce(send: CoupledSend, lead: number, now: () => number): Pr
 async function writeTime(
   send: CoupledSend,
   lead: number,
-  now: () => number,
+  clock: Clock,
   asleepOnExhaustion = false
 ): Promise<SetStationTimeResult> {
   // Contact and timing only: a clock never set (month 0) is no reason not to set it.
-  const first = await quickSample(send, now, asleepOnExhaustion);
+  const first = await quickSample(send, clock.now, asleepOnExhaustion);
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   let before: StationTime | undefined;
   try {
-    before = decode(first);
+    before = decode(first, clock.offsetMin);
   } catch {
     // A clock never set: no `before`.
   }
@@ -273,10 +333,10 @@ async function writeTime(
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
-    readQuick(send, now).catch((e: unknown) => {
+    readQuick(send, clock).catch((e: unknown) => {
       throw new ClockReadBackError(e);
     });
-  const writeTrip = await writeOnce(send, lead + ahead, now);
+  const writeTrip = await writeOnce(send, lead + ahead, clock);
   const back = await readBack();
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
@@ -290,7 +350,7 @@ async function writeTime(
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
     return withBefore(back);
-  await writeOnce(send, lead + ahead - error, now);
+  await writeOnce(send, lead + ahead - error, clock);
   return withBefore(await readBack());
 }
 
@@ -311,7 +371,8 @@ export async function getStationTime(
   station: ISiStation,
   options: ClockOptions = {}
 ): Promise<StationTime> {
-  return oneAtATime(station, async () => readQuick(await direct(station), options.now ?? Date.now));
+  const clock = clockOf(options);
+  return oneAtATime(station, async () => readQuick(await direct(station), clock));
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
@@ -324,9 +385,9 @@ export async function setStationTime(
   date: Date,
   options: ClockOptions = {}
 ): Promise<SetStationTimeResult> {
-  const now = options.now ?? Date.now;
-  const lead = leadOf(date, now);
-  return oneAtATime(station, async () => writeTime(await direct(station), lead, now));
+  const clock = clockOf(options);
+  const lead = leadOf(date, clock);
+  return oneAtATime(station, async () => writeTime(await direct(station), lead, clock));
 }
 
 /** Read the clock, serial number and mode of a station coupled on top of the
@@ -337,9 +398,10 @@ export async function getCoupledStationTime(
   station: ISiStation,
   options: CoupledClockOptions = {}
 ): Promise<CoupledStationTime> {
+  const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const info = await readInfo(send);
-    return { ...(await readQuick(send, options.now ?? Date.now, true)), ...info };
+    return { ...(await readQuick(send, clock, true)), ...info };
   });
 }
 
@@ -353,10 +415,10 @@ export async function setCoupledStationTime(
   date: Date,
   options: CoupledClockOptions = {}
 ): Promise<CoupledStationTime & SetStationTimeResult> {
-  const now = options.now ?? Date.now;
-  const lead = leadOf(date, now);
+  const clock = clockOf(options);
+  const lead = leadOf(date, clock);
   return withCoupledStation(station, options, async (send) => {
     const info = await readInfo(send);
-    return { ...(await writeTime(send, lead, now, true)), ...info };
+    return { ...(await writeTime(send, lead, clock, true)), ...info };
   });
 }

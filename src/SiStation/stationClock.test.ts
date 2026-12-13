@@ -1021,3 +1021,93 @@ describe('station clock, coupled', () => {
     });
   });
 });
+
+describe('station clock, fixed UTC offset', () => {
+  /** Runs `fn` with this computer in `tz`. */
+  const inTimeZone = async (tz: string, fn: () => Promise<void>) => {
+    const saved = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      await fn();
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+  };
+  /** A station that keeps the 7 time bytes it was last set to. */
+  const keeping = (clock: number[]) =>
+    new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) clock = parameters;
+      if (command === proto.cmd.SET_TIME || command === proto.cmd.GET_TIME)
+        return timeReply(command, clock);
+      return undefined;
+    });
+  // Sunday am, 2 h 30 min = 9000 s = 0x2328.
+  const SUN_0230 = [0x00, 0x23, 0x28, 0];
+
+  test('sets and reads UTC + offsetMin, in the hour summer time skips', async () => {
+    // 2026-03-29T00:30Z: 01:30 in Stockholm, which skips 02:00-03:00 at 01:00Z.
+    // The competition keeps +120 all day, so its controls show 02:30.
+    await inTimeZone('Europe/Stockholm', async () => {
+      const at = Date.UTC(2026, 2, 29, 0, 30);
+      for (const set of [setStationTime, setCoupledStationTime]) {
+        const transport = keeping([26, 1, 1, 0x08, 0x00, 0x00, 0]);
+        const t = await set(new SiMainStation(transport), new Date(at), {
+          now: () => at,
+          sleep: noSleep,
+          offsetMin: 120,
+        });
+        const written = transport.sent.find((s) => s.command === proto.cmd.SET_TIME);
+        assert.deepEqual(written?.parameters, [26, 3, 29, ...SUN_0230], set.name);
+        assert.equal(t.time.getTime(), at, set.name);
+        assert.equal(t.offsetMs, 0, set.name);
+      }
+    });
+  });
+
+  test('reads no repeated hour: the offset names one instant', async () => {
+    // 2026-10-25: Stockholm shows 02:00-03:00 twice. The computer is at 01:10Z,
+    // the station on +120 shows 02:30 (00:30Z): 40 min behind, not 20 ahead.
+    await inTimeZone('Europe/Stockholm', async () => {
+      const at = Date.UTC(2026, 9, 25, 1, 10);
+      for (const get of [getStationTime, getCoupledStationTime]) {
+        const transport = keeping([26, 10, 25, ...SUN_0230]);
+        const t = await get(new SiMainStation(transport), {
+          now: () => at,
+          sleep: noSleep,
+          offsetMin: 120,
+        });
+        assert.equal(t.offsetMs, -40 * 60_000, get.name);
+      }
+    });
+  });
+
+  test('checks the offset, and the year the station would show, before sending', async () => {
+    const sent = async (run: (s: SiMainStation) => Promise<unknown>) => {
+      const transport = keeping([26, 12, 12, 0x0d, 0x0f, 0x43, 0x80]);
+      await assert.rejects(run(new SiMainStation(transport)), RangeError);
+      return transport.sent;
+    };
+    const coupled = { sleep: noSleep };
+    for (const offsetMin of [1.5, 24 * 60, NaN]) {
+      for (const run of [
+        (s: SiMainStation) => getStationTime(s, { offsetMin }),
+        (s: SiMainStation) => getCoupledStationTime(s, { ...coupled, offsetMin }),
+        (s: SiMainStation) => setStationTime(s, SAT_PM, { offsetMin }),
+        (s: SiMainStation) => setCoupledStationTime(s, SAT_PM, { ...coupled, offsetMin }),
+      ])
+        assert.deepEqual(await sent(run), [], String(offsetMin));
+    }
+    await inTimeZone('Europe/Stockholm', async () => {
+      // 23:30 on 2099-12-31 in Stockholm, but 2100 at +120.
+      const late = new Date(Date.UTC(2099, 11, 31, 22, 30));
+      const offsetMin = 120;
+      assert.deepEqual(await sent((s) => setStationTime(s, late, { offsetMin })), []);
+      assert.deepEqual(
+        await sent((s) => setCoupledStationTime(s, late, { ...coupled, offsetMin })),
+        []
+      );
+    });
+  });
+});
