@@ -67,8 +67,9 @@ export const FLAG_BITS_74 = {
 } as const;
 
 /** Station-mode byte values (byte 0x71) per upstream `SiStationMode`, which
- * cites SPORTident Config+ for Clear, Check and the beacon modes. Clear, Check
- * and BeaconControl match labelled units in __fixtures__/station-info-captures.md. */
+ * cites SPORTident Config+ for Clear, Check and the beacon modes. Clear and
+ * Check match labelled units in __fixtures__/station-info-captures.md; two
+ * numbered controls there report 0x32, BeaconControl. */
 export const StationMode = {
   Readout: 0x05,
   Workstation: 0x12,
