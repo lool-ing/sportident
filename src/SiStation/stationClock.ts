@@ -61,23 +61,43 @@ export interface SetStationTimeResult extends StationTime {
 export interface ClockOptions {
   /** The computer's clock (tests inject one). Default: Date.now. */
   now?: () => number;
+  /** A clock that never steps, in ms, to tell whether `now` stepped during a
+   * round trip (tests inject one). Default: performance.now, or `now` when
+   * only that is given. */
+  elapsed?: () => number;
   /** Keep the station at UTC plus this many minutes (120 for CEST) rather
    * than this computer's local time: a competition on one fixed offset
    * keeps it across a summer time switch. Whole minutes, under a day. */
   offsetMin?: number;
 }
 
-/** The computer's clock and the station's offset from UTC (undefined: local time). */
+/** The computer's clock, one that never steps, and the station's offset
+ * from UTC (undefined: local time). */
 interface Clock {
   now: () => number;
+  elapsed: () => number;
   offsetMin: number | undefined;
 }
 
 /** Throws before anything is sent when `offsetMin` is no offset. */
-function clockOf({ now = Date.now, offsetMin }: ClockOptions): Clock {
+function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
   if (offsetMin !== undefined && !(Number.isInteger(offsetMin) && Math.abs(offsetMin) < 24 * 60))
     throw new RangeError(`offsetMin is whole minutes under a day, not ${offsetMin}`);
-  return { now, offsetMin };
+  return { now: now ?? Date.now, elapsed: elapsed ?? now ?? (() => performance.now()), offsetMin };
+}
+
+/** More than this between the two clocks over a round trip: `now` stepped. */
+const STEPPED_MS = 10;
+
+/** Starts timing a round trip: the function returned gives its length in
+ * ms, or -1 when the computer's clock stepped meanwhile. */
+function stopwatch({ now, elapsed }: Clock): () => number {
+  const wall = now();
+  const start = elapsed();
+  return () => {
+    const trip = elapsed() - start;
+    return trip < 0 || Math.abs(now() - wall - trip) > STEPPED_MS ? -1 : trip;
+  };
 }
 
 export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
@@ -131,22 +151,26 @@ export class ClockReadBackError extends Error {
 }
 
 /** The unit on the reader changed during a coupled call: the serial number
- * read last is not the one read first. In a set, which unit got SET_TIME, if
- * any, is unknown; in a get, which unit's clock was read. */
+ * read last is not the one read first. With `wrote`, SET_TIME was sent and
+ * which unit got it, if any, is unknown; without, nothing was written. */
 export class StationChangedError extends Error {
   /** Read first. */
   readonly serialNumber: number;
   /** Read last. */
   readonly found: number;
-  /** `wrote`: the unit changed after SET_TIME was sent. */
+  /** SET_TIME was sent before the change was found. */
+  readonly wrote: boolean;
   constructor(serialNumber: number, found: number, wrote = true) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
-        (wrote ? `which one got SET_TIME is unknown; check both` : `the clock read may be either's`)
+        (wrote
+          ? `which one got SET_TIME is unknown; check both`
+          : `nothing was written, and a clock read may be either unit's`)
     );
     this.name = 'StationChangedError';
     this.serialNumber = serialNumber;
     this.found = found;
+    this.wrote = wrote;
   }
 }
 
@@ -184,61 +208,64 @@ function assertStation(expected: number, code: number, command: string): void {
     );
 }
 
-/** A GET_TIME reply, with when it was asked for and when it came. */
+/** A GET_TIME reply, with when it came and its round trip. */
 interface Sample {
   frame: number[];
-  /** The first attempt: a late reply to it can be taken for a retry's
-   * (replies match on the command only). */
-  sentAt: number;
   receivedAt: number;
+  /** From the first attempt (a late reply to it can be taken for a retry's:
+   * replies match on the command only); -1 when the computer's clock stepped. */
+  trip: number;
   retried: boolean;
 }
 
-const trip = (s: Sample): number => s.receivedAt - s.sentAt;
+const trip = (s: Sample): number => s.trip;
 
-async function sample(send: CoupledSend, now: () => number, once = false): Promise<Sample> {
-  let sentAt: number | undefined;
+async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sample> {
+  let stop: (() => number) | undefined;
   let attempts = 0;
   const [frame = []] = await send(
     () => {
       attempts++;
-      sentAt ??= now();
+      stop ??= stopwatch(clock);
       return { command: proto.cmd.GET_TIME, parameters: [] };
     },
     false,
     once
   );
-  sentAt ??= now();
-  return { frame, sentAt, receivedAt: now(), retried: attempts > 1 };
+  const t = (stop ?? stopwatch(clock))();
+  return { frame, receivedAt: clock.now(), trip: t, retried: attempts > 1 };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
  * times and the quickest kept. Not after a retried one: the retry's own reply
  * may still come, and be taken for the redo's. A redo that fails keeps what
- * there is, unless `strict`: then each read is sent once and any failure
- * throws, for a write must not follow a break in contact (another unit may
- * be on the reader by then). */
+ * there is, unless `strict`: then each read is sent once, and a failure or
+ * a reply without the time bytes throws, for a write must not follow a break
+ * in contact (another unit may be on the reader by then). */
 async function quickSample(
   send: CoupledSend,
-  now: () => number,
+  clock: Clock,
   code?: number,
   strict = false
 ): Promise<Sample> {
-  let best = await sample(send, now, strict);
+  let best = await sample(send, clock, strict);
   // Every reply, not only the quickest kept, must come from one station.
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
   const check = (s: Sample) => {
-    if (s.frame.length < 4) return;
-    station ??= codeOf(s.frame);
-    assertStation(station, codeOf(s.frame), 'GET_TIME');
+    if (s.frame.length >= 4) {
+      station ??= codeOf(s.frame);
+      assertStation(station, codeOf(s.frame), 'GET_TIME');
+    }
+    if (strict && !isTimeReply(s.frame))
+      throw new Error(`station sent no valid time: ${hex(s.frame)}`);
   };
   check(best);
   let last = best;
   for (let i = 0; i < 3 && !last.retried && trip(best) > LONG_READ_MS; i++) {
     const next = strict
-      ? await sample(send, now, true)
-      : await sample(send, now).catch(() => undefined);
+      ? await sample(send, clock, true)
+      : await sample(send, clock).catch(() => undefined);
     if (!next) break;
     check(next);
     last = next;
@@ -276,10 +303,9 @@ function fromStation(bytes: number[], offsetMin: number): Date | undefined {
   return new Date(d.getTime() - offsetMin * 60_000);
 }
 
-function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undefined): StationTime {
-  // Not a measurement: the uncertainty would be negative.
-  if (receivedAt < sentAt)
-    throw new Error(`the computer's clock stepped back during the read: no offset to show`);
+function decode({ frame, receivedAt, trip }: Sample, offsetMin: number | undefined): StationTime {
+  // Not a measurement: the offset is not good to ± the round trip.
+  if (trip < 0) throw new Error(`the computer's clock stepped during the read: no offset to show`);
   const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
@@ -303,7 +329,7 @@ function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undef
     weekday: (bytes[3]! >> 1) & 0x07,
     stationCode: codeOf(frame),
     offsetMs: time.getTime() - receivedAt,
-    uncertaintyMs: receivedAt - sentAt,
+    uncertaintyMs: trip,
   };
 }
 
@@ -359,7 +385,7 @@ async function checkUnit(
 
 /** The clock, from the quickest of up to 4 reads (see quickSample). */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number): Promise<StationTime> =>
-  decode(await quickSample(send, clock.now, code), clock.offsetMin);
+  decode(await quickSample(send, clock, code), clock.offsetMin);
 
 /** A time the station cannot hold, found before it was sent. */
 class NotSentError extends RangeError {}
@@ -396,6 +422,7 @@ async function writeOnce(
 ): Promise<number> {
   const { now, offsetMin } = clock;
   const sentAt = now();
+  const stop = stopwatch(clock);
   assertHolds(sentAt + lead, offsetMin);
   const parameters =
     offsetMin === undefined
@@ -405,14 +432,15 @@ async function writeOnce(
   // The code first: a reply of any length from another unit means it took the write.
   if (reply.length >= 4) assertStation(code, codeOf(reply), 'SET_TIME');
   if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
-  return now() - sentAt;
+  return stop();
 }
 
 /** Read the clock, SET_TIME, then read it back, all from station `code` (by
- * default the one that answers the first read); `sameUnit()` after each
- * read-back, failed or not, checks the unit (StationChangedError for another
- * serial number, an error for another code) before a correction is written
- * and before the result is returned. `lead` is the time to set
+ * default the one that answers the first read); `sameUnit(wrote)` checks the
+ * unit (StationChangedError for another serial number, an error for another
+ * code) right before the first write, and after each read-back, failed or
+ * not, before a correction is written and before the result is returned.
+ * Anything thrown before the first write means nothing was written. `lead` is the time to set
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read checks the station
  * before anything is written, and times the link (the time in it need not be
@@ -427,11 +455,11 @@ async function writeTime(
   lead: number,
   clock: Clock,
   code?: number,
-  sameUnit: () => Promise<void> = () => Promise.resolve()
+  sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve()
 ): Promise<SetStationTimeResult> {
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
-  const first = await quickSample(send, clock.now, code, true);
+  const first = await quickSample(send, clock, code, true);
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   const station = codeOf(first.frame);
   let before: StationTime | undefined;
@@ -443,7 +471,7 @@ async function writeTime(
   }
   const withBefore = (t: StationTime): SetStationTimeResult => (before ? { ...t, before } : t);
   const roundTrip = trip(first);
-  // Never behind: a computer clock stepped back makes the round trip negative.
+  // Never behind: a computer clock that stepped makes the round trip -1.
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
   // The unit is checked even when the read fails: another one may have taken
   // the write. A unit found changed wins, then a reply from another code, then
@@ -455,7 +483,7 @@ async function writeTime(
       (t) => ({ t }),
       (error: unknown) => ({ error })
     );
-    const failed = await sameUnit().then(
+    const failed = await sameUnit(true).then(
       (): unknown[] => [],
       (e: unknown) => [e]
     );
@@ -478,6 +506,9 @@ async function writeTime(
     });
     throw new ClockWriteUnknownError(writeError, back, readError);
   };
+  // Last before the write: the memory read may have taken a late reply, and
+  // a unit can change while the clock is read.
+  await sameUnit(false);
   const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch((e: unknown) => {
     if (e instanceof NotSentError) throw e;
     return unknown(e);
@@ -575,7 +606,8 @@ export async function setCoupledStationTime(
   const lead = leadOf(date, clock);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const sameUnit = () => checkUnit(send, { code, serialNumber: info.serialNumber }, true);
+    const sameUnit = (wrote: boolean) =>
+      checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
     return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };
   });
 }

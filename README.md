@@ -88,23 +88,25 @@ Other entry points, all exported from the package root:
   a call must carry the code number of the first one, in a coupled call
   the memory read: another code stops the call, before the write when it
   comes first. A coupled get reads the serial number and code again after
-  the clock, a coupled set after each read-back (failed or not), before a
-  correction is written and before it returns: another unit, even with
-  the same code, throws `StationChangedError` (`serialNumber`, `found`);
-  in a set, which one got SET_TIME is then unknown. That check asks for
-  4 bytes, once, so a late reply to the first memory read (128 bytes)
-  cannot pass for it. A unit put on between the last check and the write
-  can still get it, and one swapped back in time goes unseen. A station
-  keeps wall-clock time, read and set as this computer's local time; pass
-  `{ offsetMin: 120 }` to any of the four to use UTC + 120 min (CEST)
+  the clock; a coupled set right before the write, and after each
+  read-back (failed or not), before a correction is written and before it
+  returns: another unit, even with the same code, throws
+  `StationChangedError` (`serialNumber`, `found`, `wrote`). With `wrote`,
+  which one got SET_TIME is unknown; without, nothing was written. That
+  check asks for 4 bytes, once, so a late reply to the first memory read
+  (128 bytes) cannot pass for it. A unit put on between the last check and
+  the write can still get it, and one swapped back in time goes unseen. A
+  station keeps wall-clock time, read and set as this computer's local
+  time; pass `{ offsetMin: 120 }` to any of the four to use UTC + 120 min (CEST)
   instead, so a competition on one fixed offset keeps it across a summer
   time switch. Both return the station's
   time and its offset from the computer when the reply arrived (stations
   read their clock as they answer), good to ± the round trip; a set reads
   it back, and returns the clock as read before the write as `before`
   (none when it cannot be decoded or timed, such as a clock never set).
-  A read the computer's clock stepped back during gives no offset: a get
-  throws, and so does a set's read-back, with `ClockReadBackError`.
+  Each round trip is also timed on a clock that never steps: a read the
+  computer's clock stepped during gives no offset, so a get throws, and so
+  does a set's read-back, with `ClockReadBackError`.
   Tried on a BSM8 and a BSF9 before the read-back correction below; the
   correction, `serialNumber`, `mode`, `before`, `offsetMin`, the code and
   serial number checks, the 4-byte check, and SET_TIME and the reads
@@ -120,9 +122,10 @@ Other entry points, all exported from the package root:
   lost the reply. A set the station confirmed
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
   with `before`, its `cause` the reason): the clock is set. Any other
-  error from a set, `ReaderModeUnknownError` aside, means nothing was
-  written. A set reads the clock first, each read sent once: a read that
-  fails, or `CoupledStationAsleepError` before it, stops the set before
+  error from a set, `ReaderModeUnknownError` aside and
+  `StationChangedError` with `wrote` too, means nothing was written. A set
+  reads the clock first, each read sent once: a read that fails or brings
+  no time, or `CoupledStationAsleepError` before it, stops the set before
   the write. The time is sent ahead by half that read's round trip,
   at most 75 ms. A read over 250 ms (`LONG_READ_MS`) is redone up to 3
   times and the quickest kept; when none is quick, nothing is added. A

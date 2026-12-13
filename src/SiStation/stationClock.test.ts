@@ -403,11 +403,12 @@ describe('station clock and the readout handshake', () => {
     assert.equal(t.stationCode, 2);
     const { SET_MS, SET_TIME, GET_TIME, GET_SYS_VAL } = proto.cmd;
     assert.deepEqual(
-      transport.sent.slice(0, 9).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
+      transport.sent.slice(0, 10).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
       [
         proto.P_MS_REMOTE,
         GET_SYS_VAL, // contact first
         GET_TIME,
+        GET_SYS_VAL, // the same unit, last before the write
         SET_TIME,
         GET_TIME,
         GET_SYS_VAL, // the same unit
@@ -487,7 +488,7 @@ describe('station clock, a lost write reply', () => {
     const { GET_SYS_VAL, GET_TIME, SET_TIME } = proto.cmd;
     assert.deepEqual(
       transport.sent.filter((s) => s.command !== proto.cmd.SET_MS).map((s) => s.command),
-      [GET_SYS_VAL, GET_TIME, SET_TIME, GET_TIME, GET_SYS_VAL]
+      [GET_SYS_VAL, GET_TIME, GET_SYS_VAL, SET_TIME, GET_TIME, GET_SYS_VAL]
     );
   });
 
@@ -766,7 +767,17 @@ describe('station clock, set corrected from the read-back', () => {
     const { GET_SYS_VAL, GET_TIME, SET_TIME } = proto.cmd;
     assert.deepEqual(
       commands(s.transport).filter((c) => c !== proto.cmd.SET_MS),
-      [GET_SYS_VAL, GET_TIME, SET_TIME, GET_TIME, GET_SYS_VAL, SET_TIME, GET_TIME, GET_SYS_VAL]
+      [
+        GET_SYS_VAL,
+        GET_TIME,
+        GET_SYS_VAL,
+        SET_TIME,
+        GET_TIME,
+        GET_SYS_VAL,
+        SET_TIME,
+        GET_TIME,
+        GET_SYS_VAL,
+      ]
     );
   });
 
@@ -992,6 +1003,7 @@ describe('station clock, set', () => {
         proto.P_MS_REMOTE,
         GET_SYS_VAL,
         GET_TIME,
+        GET_SYS_VAL,
         SET_TIME,
         GET_TIME,
         GET_SYS_VAL,
@@ -1183,7 +1195,8 @@ describe('station clock, coupled', () => {
         });
         await assert.rejects(
           setStationTime(new SiMainStation(transport), SAT_PM, { now: () => clock }),
-          /answered GET_TIME/
+          // Or, in the set's strict reads, the reply without the time bytes.
+          /answered GET_TIME|no valid time/
         );
         assert.ok(!commands(transport).includes(proto.cmd.SET_TIME), `${first.length} ${codes}`);
       }
@@ -1253,6 +1266,7 @@ describe('station clock, coupled', () => {
       [
         proto.cmd.GET_SYS_VAL,
         proto.cmd.GET_TIME,
+        proto.cmd.GET_SYS_VAL,
         proto.cmd.SET_TIME,
         proto.cmd.GET_TIME,
         proto.cmd.GET_SYS_VAL,
@@ -1505,9 +1519,9 @@ describe('station clock, a unit swapped during a coupled set', () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
       if (command === proto.cmd.GET_SYS_VAL) {
-        if (nth === 0) return info(31, 101);
+        if (nth <= 1) return info(31, 101, parameters[1]); // and before the write
         on = 102;
-        return { afterMs: nth === 1 ? 30 : 60, frame: info(31, nth === 1 ? 101 : 102, 4) };
+        return { afterMs: nth === 2 ? 30 : 60, frame: info(31, nth === 2 ? 101 : 102, 4) };
       }
       clock += 40;
       if (command === proto.cmd.SET_TIME) {
@@ -1553,7 +1567,7 @@ describe('station clock, a unit swapped during a coupled set', () => {
   test('a read-back from another code is kept as the cause when the unit check fails too', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
-      if (command === proto.cmd.GET_SYS_VAL) return nth === 0 ? info(31, 101) : 'nak';
+      if (command === proto.cmd.GET_SYS_VAL) return nth <= 1 ? info(31, 101, parameters[1]) : 'nak';
       if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
       if (command === proto.cmd.GET_TIME)
         return frame(command, [0x00, nth === 0 ? 31 : 32, ...SAT_PM_BYTES]);
@@ -1574,7 +1588,7 @@ describe('station clock, a unit swapped during a coupled set', () => {
   test('a failed read-back keeps the other code the unit check found', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
-      if (command === proto.cmd.GET_SYS_VAL) return info(nth === 0 ? 31 : 32, 101, parameters[1]);
+      if (command === proto.cmd.GET_SYS_VAL) return info(nth <= 1 ? 31 : 32, 101, parameters[1]);
       if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
       if (command === proto.cmd.GET_TIME)
         return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
@@ -1597,7 +1611,7 @@ describe('station clock, a unit swapped during a coupled set', () => {
       const transport = new FakeTransport((command, parameters, nth) => {
         if (command === proto.cmd.SET_MS) return msReply(parameters);
         if (command === proto.cmd.GET_SYS_VAL)
-          return nth === 0 ? info(31, 101) : info(32, 102, bytes);
+          return nth <= 1 ? info(31, 101, parameters[1]) : info(32, 102, bytes);
         if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
         if (command === proto.cmd.GET_TIME)
           return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
@@ -1615,7 +1629,7 @@ describe('station clock, a unit swapped during a coupled set', () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
       if (command === proto.cmd.GET_SYS_VAL)
-        return nth === 0 ? info(31, 101) : frame(command, [0x00, 32]);
+        return nth <= 1 ? info(31, 101, parameters[1]) : frame(command, [0x00, 32]);
       if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
       return undefined; // SET_TIME's reply is lost
     });
@@ -1635,7 +1649,7 @@ describe('station clock, a unit swapped during a coupled set', () => {
   test('the check after the write wants the code number as well as the serial number', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
-      if (command === proto.cmd.GET_SYS_VAL) return info(nth === 0 ? 31 : 32, 101, parameters[1]);
+      if (command === proto.cmd.GET_SYS_VAL) return info(nth <= 1 ? 31 : 32, 101, parameters[1]);
       if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
       if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
       return undefined;
@@ -1734,7 +1748,8 @@ describe('station clock, contact, late replies and timing around the write', () 
     // The first memory read gets no reply in time and is sent again; unit 101
     // answers that. Unit 102, same code, then answers the clock reads and the
     // write, and is silent to the check: only 101's late first reply comes.
-    const station = () => {
+    // The check right before a set's write still finds 101.
+    const station = (staleAt: number) => {
       let stale: number[] = [];
       return new FakeTransport((command, parameters, nth) => {
         if (command === SET_MS) return msReply(parameters);
@@ -1743,7 +1758,7 @@ describe('station clock, contact, late replies and timing around the write', () 
             stale = memoryOf(31, 101, parameters);
             return 'silent';
           }
-          return nth === 1 ? memoryOf(31, 101, parameters) : stale;
+          return nth < staleAt ? memoryOf(31, 101, parameters) : stale;
         }
         if (command === SET_TIME) return timeReply(command, parameters);
         if (command === GET_TIME) return timeReply(command, SAT_PM_BYTES);
@@ -1752,10 +1767,89 @@ describe('station clock, contact, late replies and timing around the write', () 
     };
     const options = { ...fast, now: () => SAT_PM.getTime() };
     await assert.rejects(
-      setCoupledStationTime(new SiMainStation(station()), SAT_PM, options),
+      setCoupledStationTime(new SiMainStation(station(3)), SAT_PM, options),
       ClockReadBackError
     );
-    await assert.rejects(getCoupledStationTime(new SiMainStation(station()), options));
+    await assert.rejects(getCoupledStationTime(new SiMainStation(station(2)), options));
+  });
+
+  test('a late reply to a retried memory read: the unit is checked again before the write', async () => {
+    // The first memory read times out; unit 101's late reply is taken for the
+    // retry. Unit 102, same code, is on the reader by then: its own reply to
+    // the retry comes while GET_TIME waits, and is dropped.
+    let on = 101;
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === SET_MS) return msReply(parameters);
+      if (command === GET_SYS_VAL) {
+        if (nth === 0) return { afterMs: 150, frame: memoryOf(31, 101, parameters) };
+        on = 102;
+        return { afterMs: nth === 1 ? 100 : 0, frame: memoryOf(31, on, parameters) };
+      }
+      if (command === SET_TIME) return timeReply(command, parameters);
+      if (command === GET_TIME) return { afterMs: 75, frame: timeReply(command, SAT_PM_BYTES) };
+      return undefined;
+    });
+    const options = { ...fast, attemptTimeoutMs: 100, now: () => SAT_PM.getTime() };
+    const err: unknown = await setCoupledStationTime(
+      new SiMainStation(transport),
+      SAT_PM,
+      options
+    ).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.equal(writes(transport), 0);
+    assert.ok(err instanceof StationChangedError, String(err));
+    assert.equal(err.wrote, false);
+  });
+
+  test('a malformed clock reply before the write stops the set', async () => {
+    // Three slow reads, then a slower redo whose reply carries no time at all.
+    for (const code of [31, 32]) {
+      let clock = SAT_PM.getTime();
+      const transport = new FakeTransport((command, parameters, nth) => {
+        if (command === SET_MS) return msReply(parameters);
+        if (command === SET_TIME) return timeReply(command, parameters);
+        if (command !== GET_TIME) return undefined;
+        clock += nth < 3 ? 300 : 400;
+        return nth < 3 ? timeReply(command, SAT_PM_BYTES) : frame(command, [0x00, code]);
+      });
+      const options = { ...fast, now: () => clock };
+      for (const set of [setStationTime, setCoupledStationTime]) {
+        await assert.rejects(set(new SiMainStation(transport), SAT_PM, options), set.name);
+        assert.equal(writes(transport), 0, `${set.name}, code ${code}`);
+      }
+    }
+  });
+
+  test('a computer clock stepped back by less than the round trip gives no offset either', async () => {
+    // A 200 ms round trip, and the clock steps 190 ms back in it: 10 ms on the
+    // computer's clock, 200 on one that never steps.
+    const stepped = (nth: number) => {
+      let back = 0;
+      const s = linkedStation(
+        (c, n) => {
+          if (c !== GET_TIME || n !== nth) return 4;
+          back = 190;
+          return 100 - 190;
+        },
+        (c, n) => (c === GET_TIME && n === nth ? 100 : 4)
+      );
+      return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + back } });
+    };
+    for (const get of [getStationTime, getCoupledStationTime]) {
+      const s = stepped(0);
+      await assert.rejects(get(new SiMainStation(s.transport), s.options), /stepped/, get.name);
+    }
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      const s = stepped(1);
+      await assert.rejects(
+        set(new SiMainStation(s.transport), new Date(s.clock), s.options),
+        ClockReadBackError,
+        set.name
+      );
+      assert.equal(s.ahead.length, 1, set.name);
+    }
   });
 
   test('a get checks the unit after reading the clock, and never writes', async () => {
@@ -1789,11 +1883,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       );
     for (const get of [getStationTime, getCoupledStationTime]) {
       const s = stepped();
-      await assert.rejects(
-        get(new SiMainStation(s.transport), s.options),
-        /stepped back/,
-        get.name
-      );
+      await assert.rejects(get(new SiMainStation(s.transport), s.options), /stepped/, get.name);
     }
   });
 
