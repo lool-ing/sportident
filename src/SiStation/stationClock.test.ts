@@ -1444,10 +1444,10 @@ describe('station clock, a unit swapped during a coupled set', () => {
   });
 
   /** A GET_SYS_VAL reply: unit `code` with serial number `serial`. */
-  const info = (code: number, serial: number) => {
+  const info = (code: number, serial: number, bytes = 128) => {
     const memory = [...CONFIG];
     memory.splice(0, 4, ...[24, 16, 8, 0].map((s) => (serial >>> s) & 0xff));
-    return frame(proto.cmd.GET_SYS_VAL, [0x00, code, 0x00, ...memory]);
+    return frame(proto.cmd.GET_SYS_VAL, [0x00, code, 0x00, ...memory.slice(0, bytes)]);
   };
 
   test('the check before a correction is not retried: a late reply cannot pass for it', async () => {
@@ -1546,6 +1546,25 @@ describe('station clock, a unit swapped during a coupled set', () => {
     );
     assert.ok(err instanceof ClockReadBackError, String(err));
     assert.match(String((err.cause as Error).message), /station 32 answered GET_SYS_VAL/);
+  });
+
+  test('a short reply to the unit check still shows another unit', async () => {
+    for (const bytes of [8, 127]) {
+      const transport = new FakeTransport((command, parameters, nth) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.GET_SYS_VAL)
+          return nth === 0 ? info(31, 101) : info(32, 102, bytes);
+        if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+        if (command === proto.cmd.GET_TIME)
+          return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
+        return undefined;
+      });
+      await assert.rejects(
+        setCoupledStationTime(new SiMainStation(transport), SAT_PM, fast),
+        StationChangedError,
+        String(bytes)
+      );
+    }
   });
 
   test('the check after the write wants the code number as well as the serial number', async () => {
