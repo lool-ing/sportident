@@ -82,6 +82,15 @@ function clockOf({ now = Date.now, offsetMin }: ClockOptions): Clock {
 
 export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
 
+/** An error's message; a value a transport rejected with may not even convert. */
+const messageOf = (e: unknown): string => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return 'an error without a message';
+  }
+};
+
 /**
  * SET_TIME was never confirmed, so whether the clock changed is unknown: a
  * station can apply a write and lose the reply. `readBack` is the station's
@@ -91,13 +100,12 @@ export class ClockWriteUnknownError extends Error {
   readonly readBack: StationTime | undefined;
   /** `readError`: why reading it back failed, for the message. */
   constructor(cause: unknown, readBack: StationTime | undefined, readError?: unknown) {
-    const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
     super(
       `the station did not confirm SET_TIME, so its clock may or may not be set ` +
-        `(${why(cause)}); ` +
+        `(${messageOf(cause)}); ` +
         (readBack
           ? `read back afterwards: ${(readBack.offsetMs / 1000).toFixed(3)} s from the computer`
-          : `reading it back failed too${readError instanceof Error ? ` (${readError.message})` : ''}`),
+          : `reading it back failed too${readError === undefined ? '' : ` (${messageOf(readError)})`}`),
       { cause }
     );
     this.name = 'ClockWriteUnknownError';
@@ -114,7 +122,7 @@ export class ClockReadBackError extends Error {
   constructor(cause: unknown, before: StationTime | undefined) {
     super(
       `the station confirmed SET_TIME, but reading the clock back failed ` +
-        `(${cause instanceof Error ? cause.message : String(cause)})`,
+        `(${messageOf(cause)})`,
       { cause }
     );
     this.name = 'ClockReadBackError';
@@ -354,8 +362,9 @@ async function writeOnce(
 
 /** Read the clock, SET_TIME, then read it back, all from station `code` (by
  * default the one that answers the first read); `sameUnit()` after each
- * read-back throws StationChangedError when the unit changed, before a
- * correction is written and before the result is returned. `lead` is the time to set
+ * read-back, failed or not, checks the unit (StationChangedError for another
+ * serial number, an error for another code) before a correction is written
+ * and before the result is returned. `lead` is the time to set
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read checks the station
  * before anything is written, and times the link (the time in it need not be
@@ -496,8 +505,9 @@ export async function getCoupledStationTime(
 /** Set the clock of a coupled station to `date`, read it back and return its
  * offset from this computer. Reads serial number, mode and clock first, so an
  * asleep station (CoupledStationAsleepError) gets no write; a write never
- * confirmed after that throws ClockWriteUnknownError. Reads the serial number
- * again after each read-back: another unit throws StationChangedError. Like
+ * confirmed after that throws ClockWriteUnknownError. Reads serial number and
+ * code again after each read-back: another serial number throws
+ * StationChangedError, another code fails the call. Like
  * getCoupledStationTime otherwise. */
 export async function setCoupledStationTime(
   station: ISiStation,

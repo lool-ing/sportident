@@ -510,25 +510,38 @@ describe('station clock, a lost write reply', () => {
     assert.ok(err.cause instanceof Error);
   });
 
-  test('a read-back failing with an odd value still leaves the write unknown', async () => {
+  test('failures with odd values keep their error types', async () => {
     // A transport may reject with anything, here an object String() cannot convert.
-    let reads = 0;
-    const station: ISiStation = {
-      sendMessage(m) {
-        if (!('command' in m)) return Promise.reject(new Error('unexpected'));
-        const { command, parameters: p } = m;
-        if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 31, p[0]!]]);
-        if (command === proto.cmd.SET_TIME) return Promise.reject(new Error('no reply'));
-        if (reads++ === 0) return Promise.resolve([[command, 9, 0, 31, ...SAT_PM_BYTES]]);
-        return Promise.reject(Object.create(null) as unknown);
-      },
+    const odd = Object.create(null) as unknown;
+    /** Station 31; SET_TIME gets `write`, GET_TIME after the first one is rejected with `odd`. */
+    const station = (write: 'confirm' | 'reject' | 'odd'): ISiStation => {
+      let reads = 0;
+      return {
+        sendMessage(m) {
+          if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+          const { command, parameters: p } = m;
+          if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 31, p[0]!]]);
+          if (command === proto.cmd.SET_TIME) {
+            if (write === 'confirm') return Promise.resolve([[command, 9, 0, 31, ...p]]);
+            return Promise.reject(write === 'odd' ? odd : new Error('no reply'));
+          }
+          if (reads++ === 0) return Promise.resolve([[command, 9, 0, 31, ...SAT_PM_BYTES]]);
+          return Promise.reject(odd);
+        },
+      };
     };
-    const err: unknown = await setStationTime(station, SAT_PM).then(
-      () => assert.fail('resolved'),
-      (e: unknown) => e
-    );
-    assert.ok(err instanceof ClockWriteUnknownError, String(err));
-    assert.match(String((err.cause as Error).message), /no reply/);
+    const failure = (write: 'confirm' | 'reject' | 'odd') =>
+      setStationTime(station(write), SAT_PM).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+    const unknown = await failure('reject');
+    assert.ok(unknown instanceof ClockWriteUnknownError, String(unknown));
+    assert.match(String((unknown.cause as Error).message), /no reply/);
+    assert.ok((await failure('odd')) instanceof ClockWriteUnknownError);
+    const readBack = await failure('confirm');
+    assert.ok(readBack instanceof ClockReadBackError, String(readBack));
+    assert.equal(readBack.written, true);
   });
 
   test('the write reply and the read-back are both lost: unknown write, no read-back', async () => {
