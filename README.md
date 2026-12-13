@@ -103,9 +103,9 @@ Other entry points, all exported from the package root:
   may have beeped. The station is expected to answer with
   the count after its code number (`F9 03 CN1 CN0 count`, as sportident.js
   reads it); any other reply throws, and so does a coupled SIGNAL answered
-  by another station than the clock read. One beep is seen on hardware, with
-  a station in the USB port and with coupled ones; two or more beeps in one
-  call are not yet tried. A reply does not show that the station sounded.
+  by another station than the clock read. For one beep, this reply came on
+  hardware, from a BSM8 in the USB port and BSF9 units coupled; whether they
+  sounded was not noted. Two or more beeps in one call are not yet tried.
 
 ## Raw pages
 

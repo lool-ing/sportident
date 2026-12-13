@@ -3,10 +3,10 @@
 // SIGNAL (0xF9): the station beeps `count` times, for example to tell the
 // organiser that the next control can go on the reader. The frame is
 // 02 F9 01 <count> CRC CRC 03. sportident.js expects one reply that carries
-// the count after CN1 CN0: [F9, 03, CN1, CN0, count]. One beep (count 1) is
-// seen on hardware: the request and the reply match exchanges recorded with a
-// station in the USB port and with coupled ones. Two or more beeps in one
-// call are not yet tried. A reply does not show that the station sounded.
+// the count after CN1 CN0: [F9, 03, CN1, CN0, count]. For count 1, this
+// request got this reply on hardware, from a BSM8 in the USB port and from
+// BSF9 units coupled; whether they sounded was not noted. Two or more beeps
+// in one call are not yet tried.
 
 import { proto } from '../constants.ts';
 import type { ISiStation } from './ISiStation.ts';
