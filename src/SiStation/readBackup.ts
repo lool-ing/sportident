@@ -352,10 +352,12 @@ type Forwarded = { command: number; parameters: number[] };
  * a function to build the message anew for each attempt (eg a time to set).
  * `asleepOnExhaustion`: for the FIRST forwarded command, where no reply ≈ an
  * asleep station, an exhausted retry budget throws CoupledStationAsleepError.
+ * `once`: one attempt, for a command not to repeat (a beep).
  */
 export type CoupledSend = (
   message: Forwarded | (() => Forwarded),
-  asleepOnExhaustion?: boolean
+  asleepOnExhaustion?: boolean,
+  once?: boolean
 ) => Promise<number[][]>;
 
 /**
@@ -479,8 +481,13 @@ async function remoteMode<T>(
     assertMode(reply, proto.P_MS_REMOTE);
     operation = {
       ok: true,
-      value: await fn((message, asleepOnExhaustion) =>
-        sendWithRetry(station, message, retryOpts, asleepOnExhaustion)
+      value: await fn((message, asleepOnExhaustion, once) =>
+        sendWithRetry(
+          station,
+          message,
+          once ? { ...retryOpts, maxRetries: 1 } : retryOpts,
+          asleepOnExhaustion
+        )
       ),
     };
   } catch (error) {

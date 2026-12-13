@@ -81,11 +81,15 @@ Other entry points, all exported from the package root:
   on the bench showed `BeaconControl`, 0x32) or another one. Every reply in
   a call must carry the code number of the first one, in a coupled call
   the memory read: another code stops the call, before the write when it
-  comes first. Two units with one code are not told apart this way.
-  A station keeps wall-clock time, read and set as this computer's local
-  time; pass `{ offsetMin: 120 }` to any of the four to use UTC + 120 min
-  (CEST) instead, so a competition on one fixed offset keeps it across a
-  summer time switch. Both return the station's time and its offset from
+  comes first. A coupled set reads the serial number again after each
+  read-back, before a correction is written and before it returns: another
+  unit, even with the same code, throws `StationChangedError`
+  (`serialNumber`, `found`), and which one got SET_TIME is then unknown. A
+  unit put on between a check and the write can still get it; a get reads
+  the serial number once. A station keeps wall-clock time, read and set
+  as this computer's local time; pass `{ offsetMin: 120 }` to any of the
+  four to use UTC + 120 min (CEST) instead, so a competition on one fixed
+  offset keeps it across a summer time switch. Both return the station's time and its offset from
   the computer when the reply arrived (stations read their clock as they
   answer), good to ± the round trip; a set reads it back, and returns the
   clock as read before the write as `before` (none when it cannot be
@@ -96,9 +100,11 @@ Other entry points, all exported from the package root:
   `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
   afterwards throws `ReaderModeUnknownError`: its `operation` holds the
   result (the clock may be set) or the error, its `cause` the reason.
-  A set the station never confirms throws `ClockWriteUnknownError` with the
-  clock read back afterwards (`readBack`), when that works: the station
-  may have set its clock and lost the reply. A set the station confirmed
+  SET_TIME is sent once, never retried: a retry could reach a unit put on
+  the reader meanwhile. A set the station never confirms throws
+  `ClockWriteUnknownError` with the clock read back afterwards
+  (`readBack`), when that works: the station may have set its clock and
+  lost the reply. A set the station confirmed
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
   with `before`, its `cause` the reason): the clock is set. A set reads
   the clock first: coupled, `CoupledStationAsleepError` then means nothing
