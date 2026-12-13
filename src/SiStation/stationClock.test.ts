@@ -684,15 +684,19 @@ describe('station clock, set corrected from the read-back', () => {
   });
 
   test('a correction confirmed by another station fails the set, even when the first answers on', async () => {
+    // Its reply of 7 time bytes, or of 6 or 8: the code counts before the length.
+    const replies = [(p: number[]) => p, (p: number[]) => p.slice(1), (p: number[]) => [...p, 0]];
     for (const set of [setStationTime, setCoupledStationTime]) {
-      const s = slowStation((c, nth, p) =>
-        c === SET_TIME && nth === 1 ? frame(c, [0x00, 0x20, ...p]) : undefined
-      );
-      await assert.rejects(
-        set(new SiMainStation(s.transport), new Date(s.clock), s.options),
-        (err: Error) =>
-          err instanceof ClockWriteUnknownError && /station 32 answered/.test(err.message)
-      );
+      for (const reply of replies) {
+        const s = slowStation((c, nth, p) =>
+          c === SET_TIME && nth === 1 ? frame(c, [0x00, 0x20, ...reply(p)]) : undefined
+        );
+        await assert.rejects(
+          set(new SiMainStation(s.transport), new Date(s.clock), s.options),
+          (err: Error) =>
+            err instanceof ClockWriteUnknownError && /station 32 answered/.test(err.message)
+        );
+      }
     }
   });
 
@@ -1521,6 +1525,27 @@ describe('station clock, a unit swapped during a coupled set', () => {
     );
     assert.ok(err instanceof ClockReadBackError, String(err));
     assert.match(String((err.cause as Error).message), /station 32 answered GET_TIME/);
+  });
+
+  test('a failed read-back keeps the other code the unit check found', async () => {
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_SYS_VAL) return info(nth === 0 ? 31 : 32, 101);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME)
+        return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
+      return undefined;
+    });
+    const err: unknown = await setCoupledStationTime(
+      new SiMainStation(transport),
+      SAT_PM,
+      fast
+    ).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ClockReadBackError, String(err));
+    assert.match(String((err.cause as Error).message), /station 32 answered GET_SYS_VAL/);
   });
 
   test('the check after the write wants the code number as well as the serial number', async () => {

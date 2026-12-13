@@ -340,8 +340,9 @@ async function writeOnce(
       ? date2arr(new Date(sentAt + lead))
       : toStation(sentAt + lead, offsetMin);
   const [reply = []] = await send({ command: proto.cmd.SET_TIME, parameters }, false, true);
+  // The code first: a reply of any length from another unit means it took the write.
+  if (reply.length >= 4) assertStation(code, codeOf(reply), 'SET_TIME');
   if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
-  assertStation(code, codeOf(reply), 'SET_TIME');
   return now() - sentAt;
 }
 
@@ -381,19 +382,22 @@ async function writeTime(
   // Never behind: a computer clock stepped back makes the round trip negative.
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
   // The unit is checked even when the read fails: another one may have taken
-  // the write. A unit found changed wins; then the read's own error.
+  // the write. A unit found changed wins, then a reply from another code, then
+  // the read's own error.
+  const rank = (e: unknown) =>
+    e instanceof StationChangedError ? 2 : e instanceof OtherStationError ? 1 : 0;
   const verifiedRead = async () => {
     const read = await readQuick(send, clock, station).then(
       (t) => ({ t }),
       (error: unknown) => ({ error })
     );
-    try {
-      await sameUnit();
-    } catch (e) {
-      if (e instanceof StationChangedError || !('error' in read)) throw e;
-    }
-    if ('error' in read) throw read.error;
-    return read.t;
+    const failed = await sameUnit().then(
+      (): unknown[] => [],
+      (e: unknown) => [e]
+    );
+    if ('t' in read && failed.length === 0) return read.t;
+    if ('error' in read) failed.unshift(read.error);
+    throw failed.sort((a, b) => rank(b) - rank(a))[0];
   };
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
