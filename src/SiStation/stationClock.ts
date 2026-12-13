@@ -85,7 +85,7 @@ export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
 /** An error's message; a value a transport rejected with may not even convert. */
 const messageOf = (e: unknown): string => {
   try {
-    return e instanceof Error ? e.message : String(e);
+    return String(e instanceof Error ? e.message : e);
   } catch {
     return 'an error without a message';
   }
