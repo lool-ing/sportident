@@ -798,6 +798,29 @@ describe('station clock, set', () => {
         sleep: noSleep,
       });
       assert.equal(t.time.getTime(), SAT_PM.getTime(), set.name);
+      // The clock before the write cannot be decoded: no `before`.
+      assert.ok(!('before' in t), set.name);
+    }
+  });
+
+  test('returns the clock as read before the write', async () => {
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      let clock = [26, 1, 1, 0x08, 0x00, 0x00, 0]; // Thursday 2026-01-01 00:00, far off
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.SET_TIME) clock = parameters;
+        if (command === proto.cmd.SET_TIME || command === proto.cmd.GET_TIME)
+          return timeReply(command, clock);
+        return undefined;
+      });
+      const t = await set(new SiMainStation(transport), SAT_PM, {
+        now: () => SAT_PM.getTime(),
+        sleep: noSleep,
+      });
+      assert.equal(t.time.getTime(), SAT_PM.getTime(), set.name);
+      assert.equal(t.before?.time.getTime(), new Date(2026, 0, 1).getTime(), set.name);
+      assert.equal(t.before?.weekday, 4, set.name);
+      assert.equal(t.before?.offsetMs, new Date(2026, 0, 1).getTime() - SAT_PM.getTime(), set.name);
     }
   });
 

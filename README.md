@@ -80,7 +80,8 @@ Other entry points, all exported from the package root:
   read from its memory before the clock. Both
   return the station's time and its offset from the computer when the
   reply arrived (stations read their clock as they answer), good to ±
-  the round trip; a set reads it back. Tried on a BSM8 and a BSF9 before
+  the round trip; a set reads it back, and returns the clock as read
+  before the write as `before` (none for a clock never set). Tried on a BSM8 and a BSF9 before
   the read-back correction below; the correction is not yet tried on
   hardware. A coupled call (this one or
   `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
