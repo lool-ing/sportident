@@ -84,12 +84,12 @@ Other entry points, all exported from the package root:
   against `StationMode` can miss a unit. Every reply in
   a call must carry the code number of the first one, in a coupled call
   the memory read: another code stops the call, before the write when it
-  comes first. A coupled set reads the serial number again after each
-  read-back, before a correction is written and before it returns: another
-  unit, even with the same code, throws `StationChangedError`
-  (`serialNumber`, `found`), and which one got SET_TIME is then unknown. A
-  unit put on between a check and the write can still get it; a get reads
-  the serial number once. A station keeps wall-clock time, read and set
+  comes first. A coupled set reads the serial number and code again, once,
+  after each read-back (failed or not), before a correction is written and
+  before it returns: another unit, even with the same code, throws
+  `StationChangedError` (`serialNumber`, `found`), and which one got
+  SET_TIME is then unknown. A unit put on between a check and the write
+  can still get it; a get reads the serial number once. A station keeps wall-clock time, read and set
   as this computer's local time; pass `{ offsetMin: 120 }` to any of the
   four to use UTC + 120 min (CEST) instead, so a competition on one fixed
   offset keeps it across a summer time switch. Both return the station's
