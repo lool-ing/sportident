@@ -187,7 +187,8 @@ describe('station signal', () => {
 
   test('sends only SET_MS, GET_TIME and SIGNAL; coupled ends in direct mode', async () => {
     // So never SET_SYS_VAL, ERASE_BDATA, SET_TIME or OFF, on a failure either.
-    const allowed: number[] = [proto.cmd.SET_MS, proto.cmd.GET_TIME, proto.cmd.SIGNAL];
+    // The bytes themselves, not proto.cmd: a wrong constant must not pass.
+    const allowed = [0xf0, 0xf7, 0xf9];
     const wrongCount = (p: number[]) => frame(proto.cmd.SIGNAL, [0x00, 0x1f, p[0]! + 1]);
     // What each call must end in, and the SIGNALs it may send: [direct, coupled].
     const cases: [string, () => FakeTransport, [RegExp | null, RegExp | null], [number, number]][] =
