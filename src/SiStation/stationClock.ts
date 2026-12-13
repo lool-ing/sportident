@@ -279,14 +279,17 @@ function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undef
 
 /** Code, serial number and mode, from the first 128 bytes of the station's
  * memory. The reply: CN1 CN0, the address, then the bytes. First in a coupled
- * session, so a station that never answers is reported asleep. */
+ * session, so a station that never answers is reported asleep. `again`: a
+ * check after a write, sent once, so a late reply to a first try cannot pass
+ * for another unit's. */
 async function readInfo(
   send: CoupledSend,
-  asleepOnExhaustion = true
+  again = false
 ): Promise<{ code: number; serialNumber: number; mode: number }> {
   const [frame = []] = await send(
     { command: proto.cmd.GET_SYS_VAL, parameters: [0x00, 0x80] },
-    asleepOnExhaustion
+    !again,
+    again
   );
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 0x80 || frame[4] !== 0x00)
     throw new Error(`GET_SYS_VAL reply is not 128 bytes from address 0: ${hex(frame)}`);
@@ -392,10 +395,15 @@ async function writeTime(
   const roundTrip = trip(first);
   // Never behind: a computer clock stepped back makes the round trip negative.
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
+  // The unit is checked even when the read fails: another one may have taken the write.
   const verifiedRead = async () => {
-    const t = await readQuick(send, clock, station);
+    const read = await readQuick(send, clock, station).then(
+      (t) => ({ t }),
+      (error: unknown) => ({ error })
+    );
     await sameUnit();
-    return t;
+    if ('error' in read) throw read.error;
+    return read.t;
   };
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
@@ -487,8 +495,10 @@ export async function setCoupledStationTime(
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     const sameUnit = async () => {
-      const found = (await readInfo(send, false)).serialNumber;
-      if (found !== info.serialNumber) throw new StationChangedError(info.serialNumber, found);
+      const found = await readInfo(send, true);
+      if (found.serialNumber !== info.serialNumber)
+        throw new StationChangedError(info.serialNumber, found.serialNumber);
+      assertStation(code, found.code, 'GET_SYS_VAL');
     };
     return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };
   });
