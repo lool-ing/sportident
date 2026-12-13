@@ -75,16 +75,20 @@ Other entry points, all exported from the package root:
 - `getStationTime(station)` and `setStationTime(station, date)` read and
   set the clock of the station in the USB port; `getCoupledStationTime`
   and `setCoupledStationTime` do it through a coupled station. The
-  coupled calls also return the station's `serialNumber` and `mode`, a
-  `StationMode` value (`Control`, `Start`, `Finish`, `Clear`, `Check`, …),
-  read from its memory before the clock. A station keeps wall-clock time,
+  coupled calls also return the station's `serialNumber` and `mode`, read
+  from its memory before the clock. `mode` is the raw byte: a `StationMode`
+  value (`Control`, `Start`, `Finish`, `Clear`, `Check`; numbered controls
+  on the bench showed `BeaconControl`, 0x32) or another one. Every reply in
+  a coupled call must come from the station that answered the memory read:
+  another one stops the call, before the write when it comes first. A station keeps wall-clock time,
   read and set as this computer's local time; pass `{ offsetMin: 120 }`
   to any of the four to use UTC + 120 min (CEST) instead, so a competition
   on one fixed offset keeps it across a summer time switch. Both
   return the station's time and its offset from the computer when the
   reply arrived (stations read their clock as they answer), good to ±
   the round trip; a set reads it back, and returns the clock as read
-  before the write as `before` (none for a clock never set). Tried on a
+  before the write as `before` (none when it cannot be decoded, such as a
+  clock never set). Tried on a
   BSM8 and a BSF9 before the read-back correction below; the correction,
   `serialNumber`, `mode`, `before` and `offsetMin` are not yet tried on
   hardware. A coupled call (this one or
@@ -95,7 +99,7 @@ Other entry points, all exported from the package root:
   clock read back afterwards (`readBack`), when that works: the station
   may have set its clock and lost the reply. A set the station confirmed
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
-  its `cause` the reason): the clock is set. A set reads the clock first:
+  with `before`, its `cause` the reason): the clock is set. A set reads the clock first:
   coupled, `CoupledStationAsleepError` then means nothing was written; and
   the time is sent ahead by half that read's round trip, at most 75 ms. A
   read over 250 ms (`LONG_READ_MS`) is redone up to 3 times and the
