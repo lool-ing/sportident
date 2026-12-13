@@ -69,10 +69,11 @@ export const FLAG_BITS_74 = {
 /** Station-mode byte values (byte 0x71) per upstream `SiStationMode`, which
  * cites SPORTident Config+ for Clear, Check and the beacon modes. Seen on
  * labelled units (__fixtures__/station-info-captures.md): Start, Finish,
- * Clear, Check, and 0x32 on numbered controls. Readout is what readCards
- * writes. Not seen: Control, BeaconStart, BeaconFinish, and 0x12, which
- * upstream names BCControl. How function, AIR+ and radio settings change the
- * byte is not mapped. */
+ * Clear, Check, and 0x32 on numbered controls; Readout on a BSM8, and what
+ * readCards writes. A BSF9 set to finish read 0x34 with AIR+ reported off,
+ * so BeaconFinish says nothing about AIR+. Its radio setting moved the top
+ * two bits (0x72, 0xB2, 0xF2 for 0x32): the byte is not always one of these.
+ * Not seen: Control, BeaconStart, and 0x12, which upstream names BCControl. */
 export const StationMode = {
   Readout: 0x05,
   Workstation: 0x12,

@@ -85,7 +85,9 @@ describe('lool-station-clock run', () => {
           return Promise.reject(new Error('no reply'));
         if (command === proto.cmd.SET_MS) return Promise.resolve([[command, 3, 0, 2, p[0]!]]);
         if (command === proto.cmd.GET_SYS_VAL)
-          return Promise.resolve([[command, 0x83, 0, 2, 0, ...new Array<number>(128).fill(0)]]);
+          return Promise.resolve([
+            [command, 3 + p[1]!, 0, 2, 0, ...new Array<number>(p[1]!).fill(0)],
+          ]);
         if (command === proto.cmd.SET_TIME) return Promise.resolve([[command, 9, 0, 2, ...p]]);
         return Promise.resolve([[command, 9, 0, 2, ...date2arr(new Date())]]);
       },
