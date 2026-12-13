@@ -16,6 +16,7 @@ import { StationMode } from './BaseSiStation.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import {
+  ClockReadBackError,
   ClockWriteUnknownError,
   getCoupledStationTime,
   getStationTime,
@@ -476,10 +477,14 @@ describe('station clock, a lost write reply', () => {
         return nth === 0 ? timeReply(command, SAT_PM_BYTES) : 'nak';
       return undefined;
     });
-    await assert.rejects(
-      setStationTime(new SiMainStation(transport), SAT_PM),
-      /confirmed SET_TIME, but reading the clock back failed/
+    const err: unknown = await setStationTime(new SiMainStation(transport), SAT_PM).then(
+      () => assert.fail('resolved although the read-back failed'),
+      (e: unknown) => e
     );
+    assert.ok(err instanceof ClockReadBackError, String(err));
+    assert.equal(err.written, true);
+    assert.match(err.message, /confirmed SET_TIME, but reading the clock back failed/);
+    assert.ok(err.cause instanceof Error);
   });
 
   test('the write reply and the read-back are both lost: unknown write, no read-back', async () => {
