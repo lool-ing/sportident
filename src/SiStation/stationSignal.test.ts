@@ -11,7 +11,7 @@ import { proto } from '../constants.ts';
 import { render } from '../siProtocol.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
-import { CoupledStationAsleepError } from './readBackup.ts';
+import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import { signal, signalCoupled } from './stationSignal.ts';
 
 /** Records the bytes sent; answers each command with `reply(command, parameters)`. */
@@ -153,6 +153,8 @@ describe('station signal', () => {
     coupled107: [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x01, 0xf4, 0x6d, 0x03],
     coupled29: [0x02, 0xf9, 0x03, 0x00, 0x1d, 0x01, 0x75, 0x5a, 0x03],
   };
+  /** Every SIGNAL sent: one beep is one request. */
+  const signals = (t: FakeTransport) => t.out.filter((b) => b[2] === proto.cmd.SIGNAL).map(hex);
   const recordedStation = (code: number, signalReply: number[]) =>
     new FakeTransport((command, parameters) => {
       if (command === proto.cmd.SET_MS) return frame(command, [0x00, code, parameters[0]!]);
@@ -165,7 +167,7 @@ describe('station signal', () => {
   test('replays the recorded direct exchange (code 10)', async () => {
     const transport = recordedStation(0x0a, recorded.direct10);
     await signal(new SiMainStation(transport), 1);
-    assert.equal(hex(transport.out.find((b) => b[2] === proto.cmd.SIGNAL)!), recordedRequest);
+    assert.deepEqual(signals(transport), [recordedRequest]);
   });
 
   for (const [name, code] of [
@@ -175,31 +177,48 @@ describe('station signal', () => {
     test(`replays the recorded coupled exchange (${name})`, async () => {
       const transport = recordedStation(code, recorded[name]);
       await signalCoupled(new SiMainStation(transport), 1, fast);
-      assert.equal(hex(transport.out.find((b) => b[2] === proto.cmd.SIGNAL)!), recordedRequest);
+      assert.deepEqual(signals(transport), [recordedRequest]);
     });
   }
 
   test('never sends SET_SYS_VAL, ERASE_BDATA or OFF; coupled ends in direct mode', async () => {
     const forbidden = [0x82, 0xf5, 0xf8];
     const wrongCount = (p: number[]) => frame(proto.cmd.SIGNAL, [0x00, 0x1f, p[0]! + 1]);
-    const cases: [string, () => FakeTransport][] = [
-      ['ok', () => station()],
-      ['no reply', () => station(false)],
-      ['wrong count', () => station(true, wrongCount)],
+    // What each call must end in, and the SIGNALs it may send: [direct, coupled].
+    const cases: [string, () => FakeTransport, [RegExp | null, RegExp | null], [number, number]][] =
       [
-        'asleep',
-        () =>
-          new FakeTransport((command, parameters) =>
-            command === proto.cmd.SET_MS ? frame(command, [0x00, 0x1f, parameters[0]!]) : undefined
-          ),
-      ],
-    ];
-    for (const [name, make] of cases) {
+        ['ok', () => station(), [null, null], [1, 1]],
+        ['no reply', () => station(false), [/may have beeped/, /may have beeped/], [1, 1]],
+        ['wrong count', () => station(true, wrongCount), [/count/, /count/], [1, 1]],
+        [
+          'asleep',
+          () =>
+            new FakeTransport((command, parameters) =>
+              command === proto.cmd.SET_MS
+                ? frame(command, [0x00, 0x1f, parameters[0]!])
+                : undefined
+            ),
+          [/may have beeped/, /asleep/],
+          [1, 0],
+        ],
+      ];
+    for (const [name, make, ends, beeps] of cases) {
       for (const coupled of [false, true]) {
         const transport = make();
         const s = new SiMainStation(transport);
-        await (coupled ? signalCoupled(s, 1, fast) : signal(s, 1)).catch(() => undefined);
+        const outcome = await (coupled ? signalCoupled(s, 1, fast) : signal(s, 1)).then(
+          () => undefined,
+          (e: unknown) => e
+        );
         const label = `${coupled ? 'signalCoupled' : 'signal'} ${name}`;
+        const end = ends[coupled ? 1 : 0];
+        if (end === null) assert.equal(outcome, undefined, label);
+        else {
+          // The error expected, not one that says the reader stayed coupled.
+          assert.ok(!(outcome instanceof ReaderModeUnknownError), `${label}: ${String(outcome)}`);
+          assert.match(String(outcome), end, label);
+        }
+        assert.equal(signals(transport).length, beeps[coupled ? 1 : 0], label);
         assert.ok(!commands(transport).some((c) => forbidden.includes(c!)), label);
         if (coupled) {
           assert.equal(transport.out.at(-1)![2], proto.cmd.SET_MS, label);
