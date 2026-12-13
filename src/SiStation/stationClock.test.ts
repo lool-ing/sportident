@@ -18,6 +18,7 @@ import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.
 import {
   ClockReadBackError,
   ClockWriteUnknownError,
+  StationChangedError,
   getCoupledStationTime,
   getStationTime,
   setCoupledStationTime,
@@ -401,13 +402,14 @@ describe('station clock and the readout handshake', () => {
     assert.equal(t.stationCode, 2);
     const { SET_MS, SET_TIME, GET_TIME, GET_SYS_VAL } = proto.cmd;
     assert.deepEqual(
-      transport.sent.slice(0, 8).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
+      transport.sent.slice(0, 9).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
       [
         proto.P_MS_REMOTE,
         GET_SYS_VAL, // contact first
         GET_TIME,
         SET_TIME,
         GET_TIME,
+        GET_SYS_VAL, // the same unit
         proto.P_MS_DIRECT,
         proto.P_MS_DIRECT,
         GET_SYS_VAL,
@@ -484,7 +486,7 @@ describe('station clock, a lost write reply', () => {
     const { GET_SYS_VAL, GET_TIME, SET_TIME } = proto.cmd;
     assert.deepEqual(
       transport.sent.filter((s) => s.command !== proto.cmd.SET_MS).map((s) => s.command),
-      [GET_SYS_VAL, GET_TIME, SET_TIME, SET_TIME, GET_TIME]
+      [GET_SYS_VAL, GET_TIME, SET_TIME, GET_TIME, GET_SYS_VAL]
     );
   });
 
@@ -662,6 +664,16 @@ describe('station clock, set corrected from the read-back', () => {
       assert.equal(s.ahead.length, 2, set.name);
       assert.ok(Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs, set.name);
     }
+  });
+
+  test('coupled, the unit is checked again before the correction is written', async () => {
+    const s = slowStation();
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), s.options);
+    const { GET_SYS_VAL, GET_TIME, SET_TIME } = proto.cmd;
+    assert.deepEqual(
+      commands(s.transport).filter((c) => c !== proto.cmd.SET_MS),
+      [GET_SYS_VAL, GET_TIME, SET_TIME, GET_TIME, GET_SYS_VAL, SET_TIME, GET_TIME, GET_SYS_VAL]
+    );
   });
 
   test('corrects towards the date asked for, not the computer clock', async () => {
@@ -888,6 +900,7 @@ describe('station clock, set', () => {
         GET_TIME,
         SET_TIME,
         GET_TIME,
+        GET_SYS_VAL,
         proto.P_MS_DIRECT,
       ]
     );
@@ -1139,7 +1152,13 @@ describe('station clock, coupled', () => {
     const t = await setCoupledStationTime(new SiMainStation(good), SAT_PM, { sleep: noSleep });
     assert.deepEqual(
       commands(good).filter((c) => c !== proto.cmd.SET_MS),
-      [proto.cmd.GET_SYS_VAL, proto.cmd.GET_TIME, proto.cmd.SET_TIME, proto.cmd.GET_TIME]
+      [
+        proto.cmd.GET_SYS_VAL,
+        proto.cmd.GET_TIME,
+        proto.cmd.SET_TIME,
+        proto.cmd.GET_TIME,
+        proto.cmd.GET_SYS_VAL,
+      ]
     );
     assert.equal(t.serialNumber, 505050);
     assert.equal(t.mode, StationMode.Clear);
@@ -1180,30 +1199,30 @@ describe('station clock, coupled', () => {
     assert.equal(t.offsetMs, -1220);
   });
 
-  test('a retried SET_TIME carries the time of its own attempt, not a stale one', async () => {
-    let clock = SAT_PM.getTime();
-    const transport = new FakeTransport((command, parameters, nth) => {
+  test('a refused SET_TIME is not sent again: unknown write, with the read-back', async () => {
+    const transport = new FakeTransport((command, parameters) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
-      if (command === proto.cmd.SET_TIME) {
-        if (nth > 0) return timeReply(command, parameters);
-        clock += 1500; // the first attempt is lost after 1.5 s
-        return 'nak';
-      }
+      if (command === proto.cmd.SET_TIME) return 'nak';
       if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
       return undefined;
     });
 
-    await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+    const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
       sleep: noSleep,
-      now: () => clock,
-    });
+      now: () => SAT_PM.getTime(),
+    }).then(
+      () => assert.fail('resolved although SET_TIME was refused'),
+      (e: unknown) => e
+    );
 
-    const sets = transport.sent.filter((s) => s.command === proto.cmd.SET_TIME);
-    assert.equal(sets.length, 2);
-    assert.deepEqual(sets[0]!.parameters, SAT_PM_BYTES);
-    // 13:05:09.000: 1.5 s later than the first attempt.
-    assert.deepEqual(sets[1]!.parameters, [26, 12, 12, 0x0d, 0x0f, 0x45, 0x00]);
-    assert.deepEqual(commands(transport).slice(-2), [proto.cmd.GET_TIME, proto.cmd.SET_MS]);
+    assert.ok(err instanceof ClockWriteUnknownError, String(err));
+    assert.equal(err.readBack?.stationCode, 31);
+    assert.equal(transport.sent.filter((s) => s.command === proto.cmd.SET_TIME).length, 1);
+    assert.deepEqual(commands(transport).slice(-3), [
+      proto.cmd.GET_TIME,
+      proto.cmd.GET_SYS_VAL,
+      proto.cmd.SET_MS,
+    ]);
   });
 
   test('an unanswering coupled station is reported asleep and direct mode is restored', async () => {
@@ -1313,5 +1332,78 @@ describe('station clock, fixed UTC offset', () => {
         []
       );
     });
+  });
+});
+
+describe('station clock, a unit swapped during a coupled set', () => {
+  const fast = { sleep: noSleep, maxRetries: 2, attemptTimeoutMs: 20, now: () => SAT_PM.getTime() };
+  interface Unit {
+    code: number;
+    serial: number;
+    /** Applies SET_TIME but loses the reply. */
+    dropWrite?: boolean;
+  }
+  /** Unit `a` lies on the reader, then `b` from the command after `swapAt` says so. */
+  const reader = (a: Unit, b: Unit, swapAt: 'info' | 'write') => {
+    const units = [a, b];
+    const got: number[][][] = [[], []]; // SET_TIME parameters each unit got
+    const clocks = [
+      [26, 1, 1, 0x08, 0, 0, 0],
+      [26, 1, 1, 0x08, 0, 0, 0],
+    ];
+    let on = 0;
+    let swapNext = false;
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (swapNext) on = 1;
+      const u = units[on]!;
+      swapNext ||=
+        (swapAt === 'info' && command === proto.cmd.GET_SYS_VAL) ||
+        (swapAt === 'write' && command === proto.cmd.SET_TIME);
+      if (command === proto.cmd.GET_SYS_VAL) {
+        const memory = [...CONFIG];
+        memory.splice(0, 4, ...[24, 16, 8, 0].map((s) => (u.serial >>> s) & 0xff));
+        return frame(command, [0x00, u.code, 0x00, ...memory]);
+      }
+      if (command === proto.cmd.SET_TIME) {
+        got[on]!.push(parameters);
+        clocks[on] = parameters;
+        return u.dropWrite ? undefined : frame(command, [0x00, u.code, ...parameters]);
+      }
+      if (command === proto.cmd.GET_TIME) return frame(command, [0x00, u.code, ...clocks[on]!]);
+      return undefined;
+    });
+    return { transport, got };
+  };
+
+  test('a unit put on after a lost write reply never gets SET_TIME', async () => {
+    for (const code of [32, 31]) {
+      const r = reader({ code: 31, serial: 101, dropWrite: true }, { code, serial: 102 }, 'write');
+      await assert.rejects(
+        setCoupledStationTime(new SiMainStation(r.transport), SAT_PM, fast),
+        (err: Error) =>
+          (err instanceof ClockWriteUnknownError && err.readBack === undefined) ||
+          err instanceof StationChangedError
+      );
+      assert.equal(r.got[0]!.length, 1, `code ${code}`);
+      assert.deepEqual(r.got[1], [], `code ${code}`);
+    }
+  });
+
+  test('two units with one code: a set is never reported for the wrong one', async () => {
+    for (const swapAt of ['info', 'write'] as const) {
+      const r = reader({ code: 31, serial: 101 }, { code: 31, serial: 102 }, swapAt);
+      const err: unknown = await setCoupledStationTime(
+        new SiMainStation(r.transport),
+        SAT_PM,
+        fast
+      ).then(
+        () => assert.fail(`${swapAt}: resolved for unit 101, but unit 102 answered`),
+        (e: unknown) => e
+      );
+      assert.ok(err instanceof StationChangedError, `${swapAt}: ${String(err)}`);
+      assert.equal(err.serialNumber, 101);
+      assert.equal(err.found, 102);
+    }
   });
 });
