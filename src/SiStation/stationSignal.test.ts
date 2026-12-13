@@ -103,7 +103,10 @@ describe('station signal', () => {
 
   test('a coupled SIGNAL without a reply is sent once, not retried into more beeps', async () => {
     const transport = station(false);
-    await assert.rejects(signalCoupled(new SiMainStation(transport), 3, fast), /may have beeped/);
+    await assert.rejects(
+      signalCoupled(new SiMainStation(transport), 3, fast),
+      /no reply to SIGNAL.*may have beeped/
+    );
     assert.equal(commands(transport).filter((c) => c === proto.cmd.SIGNAL).length, 1);
     assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
   });
@@ -188,7 +191,12 @@ describe('station signal', () => {
     const cases: [string, () => FakeTransport, [RegExp | null, RegExp | null], [number, number]][] =
       [
         ['ok', () => station(), [null, null], [1, 1]],
-        ['no reply', () => station(false), [/may have beeped/, /may have beeped/], [1, 1]],
+        [
+          'no reply',
+          () => station(false),
+          [/no reply to SIGNAL.*may have beeped/, /no reply to SIGNAL.*may have beeped/],
+          [1, 1],
+        ],
         ['wrong count', () => station(true, wrongCount), [/count/, /count/], [1, 1]],
         [
           'asleep',
@@ -198,7 +206,7 @@ describe('station signal', () => {
                 ? frame(command, [0x00, 0x1f, parameters[0]!])
                 : undefined
             ),
-          [/may have beeped/, /asleep/],
+          [/no reply to SIGNAL.*may have beeped/, /asleep/],
           [1, 0],
         ],
       ];
