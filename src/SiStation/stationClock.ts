@@ -130,18 +130,19 @@ export class ClockReadBackError extends Error {
   }
 }
 
-/** The unit on the reader changed during a coupled set: the serial number
- * read after the write is not the one read first. Which unit got SET_TIME,
- * if any, is unknown. */
+/** The unit on the reader changed during a coupled call: the serial number
+ * read last is not the one read first. In a set, which unit got SET_TIME, if
+ * any, is unknown; in a get, which unit's clock was read. */
 export class StationChangedError extends Error {
-  /** Read before the write. */
+  /** Read first. */
   readonly serialNumber: number;
-  /** Read after it. */
+  /** Read last. */
   readonly found: number;
-  constructor(serialNumber: number, found: number) {
+  /** `wrote`: the unit changed after SET_TIME was sent. */
+  constructor(serialNumber: number, found: number, wrote = true) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
-        `which one got SET_TIME is unknown; check both`
+        (wrote ? `which one got SET_TIME is unknown; check both` : `the clock read may be either's`)
     );
     this.name = 'StationChangedError';
     this.serialNumber = serialNumber;
@@ -195,14 +196,18 @@ interface Sample {
 
 const trip = (s: Sample): number => s.receivedAt - s.sentAt;
 
-async function sample(send: CoupledSend, now: () => number): Promise<Sample> {
+async function sample(send: CoupledSend, now: () => number, once = false): Promise<Sample> {
   let sentAt: number | undefined;
   let attempts = 0;
-  const [frame = []] = await send(() => {
-    attempts++;
-    sentAt ??= now();
-    return { command: proto.cmd.GET_TIME, parameters: [] };
-  });
+  const [frame = []] = await send(
+    () => {
+      attempts++;
+      sentAt ??= now();
+      return { command: proto.cmd.GET_TIME, parameters: [] };
+    },
+    false,
+    once
+  );
   sentAt ??= now();
   return { frame, sentAt, receivedAt: now(), retried: attempts > 1 };
 }
@@ -210,9 +215,16 @@ async function sample(send: CoupledSend, now: () => number): Promise<Sample> {
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
  * times and the quickest kept. Not after a retried one: the retry's own reply
  * may still come, and be taken for the redo's. A redo that fails keeps what
- * there is. */
-async function quickSample(send: CoupledSend, now: () => number, code?: number): Promise<Sample> {
-  let best = await sample(send, now);
+ * there is, unless `strict`: then each read is sent once and any failure
+ * throws, for a write must not follow a break in contact (another unit may
+ * be on the reader by then). */
+async function quickSample(
+  send: CoupledSend,
+  now: () => number,
+  code?: number,
+  strict = false
+): Promise<Sample> {
+  let best = await sample(send, now, strict);
   // Every reply, not only the quickest kept, must come from one station.
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
@@ -224,7 +236,9 @@ async function quickSample(send: CoupledSend, now: () => number, code?: number):
   check(best);
   let last = best;
   for (let i = 0; i < 3 && !last.retried && trip(best) > LONG_READ_MS; i++) {
-    const next = await sample(send, now).catch(() => undefined);
+    const next = strict
+      ? await sample(send, now, true)
+      : await sample(send, now).catch(() => undefined);
     if (!next) break;
     check(next);
     last = next;
@@ -263,6 +277,9 @@ function fromStation(bytes: number[], offsetMin: number): Date | undefined {
 }
 
 function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undefined): StationTime {
+  // Not a measurement: the uncertainty would be negative.
+  if (receivedAt < sentAt)
+    throw new Error(`the computer's clock stepped back during the read: no offset to show`);
   const bytes = isTimeReply(frame) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
@@ -290,57 +307,87 @@ function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undef
   };
 }
 
+/** The serial number in a GET_SYS_VAL reply from address 0 ([cmd, len, CN1,
+ * CN0, address, bytes…]); undefined when the reply has none. */
+function serialOf(frame: number[]): number | undefined {
+  const sn = 5 + STATION_CONFIG_OFFSETS.SERIAL_NUMBER.offset;
+  if (frame[4] !== 0x00 || frame.length < sn + 4) return undefined;
+  return (
+    ((frame[sn]! << 24) | (frame[sn + 1]! << 16) | (frame[sn + 2]! << 8) | frame[sn + 3]!) >>> 0
+  );
+}
+
 /** Code, serial number and mode, from the first 128 bytes of the station's
  * memory. The reply: CN1 CN0, the address, then the bytes. First in a coupled
- * session, so a station that never answers is reported asleep. With
- * `expected`, a check after a write: sent once, so a late reply to a first
- * try cannot pass for another unit's, and another serial number or code
- * throws even from a reply too short to use. */
+ * session, so a station that never answers is reported asleep. */
 async function readInfo(
-  send: CoupledSend,
-  expected?: { code: number; serialNumber: number }
+  send: CoupledSend
 ): Promise<{ code: number; serialNumber: number; mode: number }> {
-  const again = expected !== undefined;
   const [frame = []] = await send(
     { command: proto.cmd.GET_SYS_VAL, parameters: [0x00, 0x80] },
-    !again,
-    again
+    true
   );
-  const memory = frame.slice(5);
-  const sn = STATION_CONFIG_OFFSETS.SERIAL_NUMBER.offset;
-  const serialNumber =
-    ((memory[sn]! << 24) | (memory[sn + 1]! << 16) | (memory[sn + 2]! << 8) | memory[sn + 3]!) >>>
-    0;
-  if (expected) {
-    if (frame[4] === 0x00 && memory.length >= sn + 4 && serialNumber !== expected.serialNumber)
-      throw new StationChangedError(expected.serialNumber, serialNumber);
-    if (frame.length >= 4) assertStation(expected.code, codeOf(frame), 'GET_SYS_VAL');
-  }
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 0x80 || frame[4] !== 0x00)
     throw new Error(`GET_SYS_VAL reply is not 128 bytes from address 0: ${hex(frame)}`);
-  return { code: codeOf(frame), serialNumber, mode: memory[STATION_CONFIG_OFFSETS.MODE]! };
+  const mode = frame[5 + STATION_CONFIG_OFFSETS.MODE]!;
+  return { code: codeOf(frame), serialNumber: serialOf(frame)!, mode };
+}
+
+/** Throws unless unit `serialNumber`, station `code`, is still on the reader:
+ * the serial number (4 bytes from address 0), sent once. Not the 128 bytes
+ * readInfo asks for, so a late reply to it cannot pass for this one's; and
+ * once, so neither can a late reply to a first try. Another serial number or
+ * code throws even from a reply too short to use. `wrote`: as in
+ * StationChangedError. */
+async function checkUnit(
+  send: CoupledSend,
+  { code, serialNumber }: { code: number; serialNumber: number },
+  wrote: boolean
+): Promise<void> {
+  const [frame = []] = await send(
+    { command: proto.cmd.GET_SYS_VAL, parameters: [0x00, 0x04] },
+    false,
+    true
+  );
+  const found = serialOf(frame);
+  if (found !== undefined && found !== serialNumber)
+    throw new StationChangedError(serialNumber, found, wrote);
+  if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
+  if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
+    throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
 }
 
 /** The clock, from the quickest of up to 4 reads (see quickSample). */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number): Promise<StationTime> =>
   decode(await quickSample(send, clock.now, code), clock.offsetMin);
 
-/** `date` minus the computer's clock; throws before anything is sent when the
- * station cannot hold the date (it keeps a two-digit year, read as 20yy). */
-function leadOf(date: Date, { now, offsetMin }: Clock): number {
+/** A time the station cannot hold, found before it was sent. */
+class NotSentError extends RangeError {}
+
+/** Throws NotSentError unless the station can hold instant `ms`: it keeps a
+ * two-digit year, read as 20yy. */
+function assertHolds(ms: number, offsetMin: number | undefined): void {
   const year =
     offsetMin === undefined
-      ? date.getFullYear()
-      : new Date(date.getTime() + offsetMin * 60_000).getUTCFullYear();
-  if (!(year >= 2000 && year <= 2099)) {
-    throw new RangeError(`a station clock holds 2000-2099, not ${year} (${date.toString()})`);
-  }
+      ? new Date(ms).getFullYear()
+      : new Date(ms + offsetMin * 60_000).getUTCFullYear();
+  if (!(year >= 2000 && year <= 2099))
+    throw new NotSentError(
+      `a station clock holds 2000-2099, not ${year} (${new Date(ms).toString()})`
+    );
+}
+
+/** `date` minus the computer's clock; throws before anything is sent when the
+ * station cannot hold the date. */
+function leadOf(date: Date, { now, offsetMin }: Clock): number {
+  assertHolds(date.getTime(), offsetMin);
   return date.getTime() - now();
 }
 
 /** SET_TIME of the computer's clock plus `lead`, to station `code`, once:
  * a retry could reach a unit put on the reader meanwhile. Returns the round
- * trip; throws when that station did not confirm it. */
+ * trip; throws when that station did not confirm it, or NotSentError before
+ * sending a time the station cannot hold. */
 async function writeOnce(
   send: CoupledSend,
   lead: number,
@@ -349,6 +396,7 @@ async function writeOnce(
 ): Promise<number> {
   const { now, offsetMin } = clock;
   const sentAt = now();
+  assertHolds(sentAt + lead, offsetMin);
   const parameters =
     offsetMin === undefined
       ? date2arr(new Date(sentAt + lead))
@@ -381,16 +429,17 @@ async function writeTime(
   code?: number,
   sameUnit: () => Promise<void> = () => Promise.resolve()
 ): Promise<SetStationTimeResult> {
-  // Contact and timing only: a clock never set (month 0) is no reason not to set it.
-  const first = await quickSample(send, clock.now, code);
+  // Contact and timing only: a clock never set (month 0) is no reason not to
+  // set it. Strict: any failure stops the set, with nothing written.
+  const first = await quickSample(send, clock.now, code, true);
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   const station = codeOf(first.frame);
   let before: StationTime | undefined;
   try {
-    // Not a read the computer's clock stepped back during: its timing is void.
-    if (trip(first) >= 0) before = decode(first, clock.offsetMin);
+    before = decode(first, clock.offsetMin);
   } catch {
-    // A clock that cannot be decoded, such as one never set: no `before`.
+    // A clock that cannot be decoded, such as one never set, or a read the
+    // computer's clock stepped back during: no `before`.
   }
   const withBefore = (t: StationTime): SetStationTimeResult => (before ? { ...t, before } : t);
   const roundTrip = trip(first);
@@ -429,7 +478,10 @@ async function writeTime(
     });
     throw new ClockWriteUnknownError(writeError, back, readError);
   };
-  const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch(unknown);
+  const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch((e: unknown) => {
+    if (e instanceof NotSentError) throw e;
+    return unknown(e);
+  });
   const back = await readBack();
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
@@ -438,13 +490,15 @@ async function writeTime(
   // would show it for the direct station.
   if (
     Math.abs(error) <= CORRECT_ABOVE_MS ||
+    writeTrip < 0 ||
     writeTrip > LONG_READ_MS ||
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
     return withBefore(back);
-  // The first write was confirmed, so a correction not confirmed leaves the
-  // clock set, and the read-back says how well; one another unit confirmed does not.
+  // The first write was confirmed, so a correction not confirmed (or not sent,
+  // past 2099) leaves the clock set, and the read-back says how well; one
+  // another unit confirmed does not.
   await writeOnce(send, lead + ahead - error, clock, station).catch((e: unknown) =>
     e instanceof OtherStationError ? unknown(e) : undefined
   );
@@ -490,7 +544,8 @@ export async function setStationTime(
 /** Read the clock, serial number and mode of a station coupled on top of the
  * one in the USB port (remote mode, §2.5 retries, direct mode again
  * afterwards). Throws CoupledStationAsleepError when the coupled station
- * never answers. */
+ * never answers. Reads the serial number again after the clock: another unit
+ * throws StationChangedError. */
 export async function getCoupledStationTime(
   station: ISiStation,
   options: CoupledClockOptions = {}
@@ -498,7 +553,9 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    return { ...(await readQuick(send, clock, code)), ...info };
+    const t = await readQuick(send, clock, code);
+    await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
+    return { ...t, ...info };
   });
 }
 
@@ -518,9 +575,7 @@ export async function setCoupledStationTime(
   const lead = leadOf(date, clock);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const sameUnit = async () => {
-      await readInfo(send, { code, serialNumber: info.serialNumber });
-    };
+    const sameUnit = () => checkUnit(send, { code, serialNumber: info.serialNumber }, true);
     return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };
   });
 }
