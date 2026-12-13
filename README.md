@@ -89,17 +89,19 @@ Other entry points, all exported from the package root:
   before it returns: another unit, even with the same code, throws
   `StationChangedError` (`serialNumber`, `found`), and which one got
   SET_TIME is then unknown. A unit put on between a check and the write
-  can still get it; a get reads the serial number once. A station keeps wall-clock time, read and set
-  as this computer's local time; pass `{ offsetMin: 120 }` to any of the
-  four to use UTC + 120 min (CEST) instead, so a competition on one fixed
-  offset keeps it across a summer time switch. Both return the station's
+  can still get it; a get reads the serial number once. A station keeps
+  wall-clock time, read and set as this computer's local time; pass
+  `{ offsetMin: 120 }` to any of the four to use UTC + 120 min (CEST)
+  instead, so a competition on one fixed offset keeps it across a summer
+  time switch. Both return the station's
   time and its offset from the computer when the reply arrived (stations
   read their clock as they answer), good to ± the round trip; a set reads
   it back, and returns the clock as read before the write as `before`
   (none when it cannot be decoded or timed, such as a clock never set).
   Tried on a BSM8 and a BSF9 before the read-back correction below; the
-  correction, `serialNumber`, `mode`, `before`, `offsetMin` and the code
-  and serial number checks are not yet tried on hardware. A coupled call
+  correction, `serialNumber`, `mode`, `before`, `offsetMin`, the code and
+  serial number checks and SET_TIME sent once are not yet tried on
+  hardware. A coupled call
   (this one or `readCoupledBackupMemory`) that cannot confirm the
   reader's direct mode afterwards throws `ReaderModeUnknownError`: its
   `operation` holds the result (the clock may be set) or the error, its
@@ -117,7 +119,8 @@ Other entry points, all exported from the package root:
   times and the quickest kept; when none is quick, nothing is added. A
   read-back more than 30 ms off is corrected once, with a second write,
   when the write and the read were quick and their round trips can
-  explain the error.
+  explain the error; a correction not confirmed returns its read-back, as
+  the first write was.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 
