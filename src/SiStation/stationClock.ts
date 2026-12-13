@@ -160,12 +160,15 @@ const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1
 /** The code number (CN1 CN0) a reply comes from. */
 const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
 
+/** A reply from another code number than the station's. */
+class OtherStationError extends Error {}
+
 /** Throws unless station `code` answered `command`: a station swapped on the
  * reader must not get the write, nor lend its clock to another's serial
  * number. Only the code number is compared: two units with one code pass. */
 function assertStation(expected: number, code: number, command: string): void {
   if (code !== expected)
-    throw new Error(
+    throw new OtherStationError(
       `station ${code} answered ${command}, not station ${expected}: was it swapped?`
     );
 }
@@ -323,41 +326,23 @@ function leadOf(date: Date, { now, offsetMin }: Clock): number {
 
 /** SET_TIME of the computer's clock plus `lead`, to station `code`, once:
  * a retry could reach a unit put on the reader meanwhile. Returns the round
- * trip. A write never confirmed by that station throws
- * ClockWriteUnknownError, with `readBack()` if it works, or
- * StationChangedError from it. */
+ * trip; throws when that station did not confirm it. */
 async function writeOnce(
   send: CoupledSend,
   lead: number,
   clock: Clock,
-  code: number,
-  readBack: () => Promise<StationTime>
+  code: number
 ): Promise<number> {
   const { now, offsetMin } = clock;
-  let sentAt: number | undefined;
-  try {
-    const [reply = []] = await send(
-      () => {
-        const t = now();
-        sentAt ??= t;
-        const parameters =
-          offsetMin === undefined ? date2arr(new Date(t + lead)) : toStation(t + lead, offsetMin);
-        return { command: proto.cmd.SET_TIME, parameters };
-      },
-      false,
-      true
-    );
-    if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
-    assertStation(code, codeOf(reply), 'SET_TIME');
-  } catch (writeError) {
-    // The station may have set its clock and lost the reply: read it back.
-    const back = await readBack().catch((e: unknown) => {
-      if (e instanceof StationChangedError) throw e;
-      return undefined;
-    });
-    throw new ClockWriteUnknownError(writeError, back);
-  }
-  return now() - sentAt!;
+  const sentAt = now();
+  const parameters =
+    offsetMin === undefined
+      ? date2arr(new Date(sentAt + lead))
+      : toStation(sentAt + lead, offsetMin);
+  const [reply = []] = await send({ command: proto.cmd.SET_TIME, parameters }, false, true);
+  if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
+  assertStation(code, codeOf(reply), 'SET_TIME');
+  return now() - sentAt;
 }
 
 /** Read the clock, SET_TIME, then read it back, all from station `code` (by
@@ -395,13 +380,18 @@ async function writeTime(
   const roundTrip = trip(first);
   // Never behind: a computer clock stepped back makes the round trip negative.
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
-  // The unit is checked even when the read fails: another one may have taken the write.
+  // The unit is checked even when the read fails: another one may have taken
+  // the write. A unit found changed wins; then the read's own error.
   const verifiedRead = async () => {
     const read = await readQuick(send, clock, station).then(
       (t) => ({ t }),
       (error: unknown) => ({ error })
     );
-    await sameUnit();
+    try {
+      await sameUnit();
+    } catch (e) {
+      if (e instanceof StationChangedError || !('error' in read)) throw e;
+    }
     if ('error' in read) throw read.error;
     return read.t;
   };
@@ -410,7 +400,15 @@ async function writeTime(
     verifiedRead().catch((e: unknown) => {
       throw e instanceof StationChangedError ? e : new ClockReadBackError(e, before);
     });
-  const writeTrip = await writeOnce(send, lead + ahead, clock, station, verifiedRead);
+  // A write not confirmed: the station may have set its clock and lost the reply.
+  const unknown = async (writeError: unknown): Promise<never> => {
+    const back = await verifiedRead().catch((e: unknown) => {
+      if (e instanceof StationChangedError) throw e;
+      return undefined;
+    });
+    throw new ClockWriteUnknownError(writeError, back);
+  };
+  const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch(unknown);
   const back = await readBack();
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
@@ -424,14 +422,11 @@ async function writeTime(
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
     return withBefore(back);
-  try {
-    await writeOnce(send, lead + ahead - error, clock, station, verifiedRead);
-  } catch (e) {
-    // The first write was confirmed: the clock is set, and the read-back says how well.
-    if (!(e instanceof ClockWriteUnknownError)) throw e;
-    if (e.readBack) return withBefore(e.readBack);
-    throw new ClockReadBackError(e, before);
-  }
+  // The first write was confirmed, so a correction not confirmed leaves the
+  // clock set, and the read-back says how well; one another unit confirmed does not.
+  await writeOnce(send, lead + ahead - error, clock, station).catch((e: unknown) =>
+    e instanceof OtherStationError ? unknown(e) : undefined
+  );
   return withBefore(await readBack());
 }
 
