@@ -149,14 +149,15 @@ describe('station signal', () => {
     }
   });
 
-  // Complete frames recorded on hardware, CRC included, fed to the parser unchanged.
+  // The SIGNAL request and replies as recorded on hardware, CRC included, fed
+  // to the parser unchanged; the SET_MS and GET_TIME replies are made up.
   const recordedRequest = 'ff 02 f9 01 01 17 0a 03';
   const recorded = {
     direct10: [0x02, 0xf9, 0x03, 0x00, 0x0a, 0x01, 0x75, 0x28, 0x03],
     coupled107: [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x01, 0xf4, 0x6d, 0x03],
     coupled29: [0x02, 0xf9, 0x03, 0x00, 0x1d, 0x01, 0x75, 0x5a, 0x03],
   };
-  /** Every SIGNAL sent: one beep is one request. */
+  /** Every SIGNAL sent (each for one beep here). */
   const signals = (t: FakeTransport) => t.out.filter((b) => b[2] === proto.cmd.SIGNAL).map(hex);
   const recordedStation = (code: number, signalReply: number[]) =>
     new FakeTransport((command, parameters) => {
@@ -184,8 +185,9 @@ describe('station signal', () => {
     });
   }
 
-  test('never sends SET_SYS_VAL, ERASE_BDATA or OFF; coupled ends in direct mode', async () => {
-    const forbidden = [0x82, 0xf5, 0xf8];
+  test('sends only SET_MS, GET_TIME and SIGNAL; coupled ends in direct mode', async () => {
+    // So never SET_SYS_VAL, ERASE_BDATA, SET_TIME or OFF, on a failure either.
+    const allowed: number[] = [proto.cmd.SET_MS, proto.cmd.GET_TIME, proto.cmd.SIGNAL];
     const wrongCount = (p: number[]) => frame(proto.cmd.SIGNAL, [0x00, 0x1f, p[0]! + 1]);
     // What each call must end in, and the SIGNALs it may send: [direct, coupled].
     const cases: [string, () => FakeTransport, [RegExp | null, RegExp | null], [number, number]][] =
@@ -197,7 +199,12 @@ describe('station signal', () => {
           [/no reply to SIGNAL.*may have beeped/, /no reply to SIGNAL.*may have beeped/],
           [1, 1],
         ],
-        ['wrong count', () => station(true, wrongCount), [/count/, /count/], [1, 1]],
+        [
+          'wrong count',
+          () => station(true, wrongCount),
+          [/does not carry the count 1/, /does not carry the count 1/],
+          [1, 1],
+        ],
         [
           'asleep',
           () =>
@@ -210,8 +217,9 @@ describe('station signal', () => {
           [1, 0],
         ],
       ];
-    for (const [name, make, ends, beeps] of cases) {
+    for (const [name, make, ends, sent] of cases) {
       for (const coupled of [false, true]) {
+        if (name === 'asleep' && !coupled) continue; // direct, the same as no reply
         const transport = make();
         const s = new SiMainStation(transport);
         const outcome = await (coupled ? signalCoupled(s, 1, fast) : signal(s, 1)).then(
@@ -226,8 +234,11 @@ describe('station signal', () => {
           assert.ok(!(outcome instanceof ReaderModeUnknownError), `${label}: ${String(outcome)}`);
           assert.match(String(outcome), end, label);
         }
-        assert.equal(signals(transport).length, beeps[coupled ? 1 : 0], label);
-        assert.ok(!commands(transport).some((c) => forbidden.includes(c!)), label);
+        assert.equal(signals(transport).length, sent[coupled ? 1 : 0], label);
+        assert.ok(
+          commands(transport).every((c) => allowed.includes(c!)),
+          label
+        );
         if (coupled) {
           assert.equal(transport.out.at(-1)![2], proto.cmd.SET_MS, label);
           assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT, label);
