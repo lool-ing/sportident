@@ -145,4 +145,67 @@ describe('station signal', () => {
       }
     }
   });
+
+  // Complete frames recorded on hardware, CRC included, fed to the parser unchanged.
+  const recordedRequest = 'ff 02 f9 01 01 17 0a 03';
+  const recorded = {
+    direct10: [0x02, 0xf9, 0x03, 0x00, 0x0a, 0x01, 0x75, 0x28, 0x03],
+    coupled107: [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x01, 0xf4, 0x6d, 0x03],
+    coupled29: [0x02, 0xf9, 0x03, 0x00, 0x1d, 0x01, 0x75, 0x5a, 0x03],
+  };
+  const recordedStation = (code: number, signalReply: number[]) =>
+    new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return frame(command, [0x00, code, parameters[0]!]);
+      if (command === proto.cmd.GET_TIME)
+        return frame(command, [0x00, code, 26, 12, 12, 0x0d, 0x0f, 0x43, 0x80]);
+      if (command === proto.cmd.SIGNAL) return signalReply;
+      return undefined;
+    });
+
+  test('replays the recorded direct exchange (code 10)', async () => {
+    const transport = recordedStation(0x0a, recorded.direct10);
+    await signal(new SiMainStation(transport), 1);
+    assert.equal(hex(transport.out.find((b) => b[2] === proto.cmd.SIGNAL)!), recordedRequest);
+  });
+
+  for (const [name, code] of [
+    ['coupled107', 0x6b],
+    ['coupled29', 0x1d],
+  ] as const) {
+    test(`replays the recorded coupled exchange (${name})`, async () => {
+      const transport = recordedStation(code, recorded[name]);
+      await signalCoupled(new SiMainStation(transport), 1, fast);
+      assert.equal(hex(transport.out.find((b) => b[2] === proto.cmd.SIGNAL)!), recordedRequest);
+    });
+  }
+
+  test('never sends SET_SYS_VAL, ERASE_BDATA or OFF; coupled ends in direct mode', async () => {
+    const forbidden = [0x82, 0xf5, 0xf8];
+    const wrongCount = (p: number[]) => frame(proto.cmd.SIGNAL, [0x00, 0x1f, p[0]! + 1]);
+    const cases: [string, () => FakeTransport][] = [
+      ['ok', () => station()],
+      ['no reply', () => station(false)],
+      ['wrong count', () => station(true, wrongCount)],
+      [
+        'asleep',
+        () =>
+          new FakeTransport((command, parameters) =>
+            command === proto.cmd.SET_MS ? frame(command, [0x00, 0x1f, parameters[0]!]) : undefined
+          ),
+      ],
+    ];
+    for (const [name, make] of cases) {
+      for (const coupled of [false, true]) {
+        const transport = make();
+        const s = new SiMainStation(transport);
+        await (coupled ? signalCoupled(s, 1, fast) : signal(s, 1)).catch(() => undefined);
+        const label = `${coupled ? 'signalCoupled' : 'signal'} ${name}`;
+        assert.ok(!commands(transport).some((c) => forbidden.includes(c!)), label);
+        if (coupled) {
+          assert.equal(transport.out.at(-1)![2], proto.cmd.SET_MS, label);
+          assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT, label);
+        }
+      }
+    }
+  });
 });
