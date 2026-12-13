@@ -89,14 +89,22 @@ function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
 /** More than this between the two clocks over a round trip: `now` stepped. */
 const STEPPED_MS = 10;
 
-/** Starts timing a round trip: the function returned gives its length in
- * ms, or -1 when the computer's clock stepped meanwhile. */
-function stopwatch({ now, elapsed }: Clock): () => number {
-  const wall = now();
+/** Starts timing a round trip, from `startedAt` on the computer's clock.
+ * `stop()` gives its end on that clock and its length in ms, or -1 when the
+ * computer's clock stepped meanwhile: read the end there, not again. */
+function stopwatch({ now, elapsed }: Clock): {
+  startedAt: number;
+  stop: () => { at: number; trip: number };
+} {
+  const startedAt = now();
   const start = elapsed();
-  return () => {
-    const trip = elapsed() - start;
-    return trip < 0 || Math.abs(now() - wall - trip) > STEPPED_MS ? -1 : trip;
+  return {
+    startedAt,
+    stop: () => {
+      const at = now();
+      const trip = elapsed() - start;
+      return { at, trip: trip < 0 || Math.abs(at - startedAt - trip) > STEPPED_MS ? -1 : trip };
+    },
   };
 }
 
@@ -141,7 +149,7 @@ export class ClockReadBackError extends Error {
   readonly before: StationTime | undefined;
   constructor(cause: unknown, before: StationTime | undefined) {
     super(
-      `the station confirmed SET_TIME, but reading the clock back failed ` +
+      `the station confirmed SET_TIME, but reading the clock back or checking the unit failed ` +
         `(${messageOf(cause)})`,
       { cause }
     );
@@ -221,19 +229,19 @@ interface Sample {
 const trip = (s: Sample): number => s.trip;
 
 async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sample> {
-  let stop: (() => number) | undefined;
+  let watch: ReturnType<typeof stopwatch> | undefined;
   let attempts = 0;
   const [frame = []] = await send(
     () => {
       attempts++;
-      stop ??= stopwatch(clock);
+      watch ??= stopwatch(clock);
       return { command: proto.cmd.GET_TIME, parameters: [] };
     },
     false,
     once
   );
-  const t = (stop ?? stopwatch(clock))();
-  return { frame, receivedAt: clock.now(), trip: t, retried: attempts > 1 };
+  const { at, trip } = (watch ?? stopwatch(clock)).stop();
+  return { frame, receivedAt: at, trip, retried: attempts > 1 };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
@@ -269,7 +277,8 @@ async function quickSample(
     if (!next) break;
     check(next);
     last = next;
-    if (trip(next) < trip(best)) best = next;
+    // A redo the computer's clock stepped during times nothing: keep the read before it.
+    if (trip(next) >= 0 && trip(next) < trip(best)) best = next;
   }
   return best;
 }
@@ -420,9 +429,9 @@ async function writeOnce(
   clock: Clock,
   code: number
 ): Promise<number> {
-  const { now, offsetMin } = clock;
-  const sentAt = now();
-  const stop = stopwatch(clock);
+  const { offsetMin } = clock;
+  const watch = stopwatch(clock);
+  const sentAt = watch.startedAt;
   assertHolds(sentAt + lead, offsetMin);
   const parameters =
     offsetMin === undefined
@@ -432,7 +441,7 @@ async function writeOnce(
   // The code first: a reply of any length from another unit means it took the write.
   if (reply.length >= 4) assertStation(code, codeOf(reply), 'SET_TIME');
   if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
-  return stop();
+  return watch.stop().trip;
 }
 
 /** Read the clock, SET_TIME, then read it back, all from station `code` (by
