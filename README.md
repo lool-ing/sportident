@@ -74,7 +74,10 @@ Other entry points, all exported from the package root:
   check unit.
 - `getStationTime(station)` and `setStationTime(station, date)` read and
   set the clock of the station in the USB port; `getCoupledStationTime`
-  and `setCoupledStationTime` do it through a coupled station. Both
+  and `setCoupledStationTime` do it through a coupled station. The
+  coupled calls also return the station's `serialNumber` and `mode`, a
+  `StationMode` value (`Control`, `Start`, `Finish`, `Clear`, `Check`, …),
+  read from its memory before the clock. Both
   return the station's time and its offset from the computer when the
   reply arrived (stations read their clock as they answer), good to ±
   the round trip; a set reads it back. Tried on a BSM8 and a BSF9 before
