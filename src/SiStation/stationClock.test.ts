@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { proto } from '../constants.ts';
 import { arr2date, date2arr, render } from '../siProtocol.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
+import { StationMode } from './BaseSiStation.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import {
@@ -30,7 +31,8 @@ interface Sent {
 type Reply = number[] | 'nak' | undefined | { afterMs: number; frame: number[] };
 
 /** Answers each command with `reply(command, parameters, nth)`; nth counts
- * earlier sends of the same command. */
+ * earlier sends of the same command. GET_SYS_VAL, when `reply` leaves it
+ * unanswered, gets CONFIG. */
 class FakeTransport extends EventEmitter implements ISerialTransport {
   sent: Sent[] = [];
   private reply: (command: number, parameters: number[], nth: number) => Reply;
@@ -47,7 +49,9 @@ class FakeTransport extends EventEmitter implements ISerialTransport {
     const parameters = bytes.slice(4, 4 + bytes[3]!);
     const nth = this.sent.filter((s) => s.command === command).length;
     this.sent.push({ command, parameters });
-    const r = this.reply(command, parameters, nth);
+    const r =
+      this.reply(command, parameters, nth) ??
+      (command === proto.cmd.GET_SYS_VAL ? sysValReply(parameters) : undefined);
     if (r !== undefined && !Array.isArray(r) && r !== 'nak')
       setTimeout(() => this.emit('data', r.frame), r.afterMs);
     else if (r !== undefined) setImmediate(() => this.emit('data', r === 'nak' ? [proto.NAK] : r));
@@ -69,6 +73,14 @@ const timeReply = (command: number, time: number[]) => frame(command, [0x00, 0x1
 const SAT_PM = new Date(2026, 11, 12, 13, 5, 7, 500);
 // Saturday pm: weekday 6 << 1 | pm; 1 h 5 min 7 s = 3907 s = 0x0F43; 0.5 s = 128/256.
 const SAT_PM_BYTES = [26, 12, 12, 0x0d, 0x0f, 0x43, 0x80];
+
+/** The first 128 bytes of a station's memory: serial number 505050, mode Clear. */
+const CONFIG = new Array<number>(128).fill(0);
+CONFIG.splice(0, 4, 0x00, 0x07, 0xb4, 0xda);
+CONFIG[0x71] = 0x07;
+/** A GET_SYS_VAL reply from station 31: CN1 CN0, the address, the bytes asked for. */
+const sysValReply = ([address = 0, length = 0]: number[]) =>
+  frame(proto.cmd.GET_SYS_VAL, [0x00, 0x1f, address, ...CONFIG.slice(address, address + length)]);
 
 const commands = (t: FakeTransport) => t.sent.map((s) => s.command);
 const noSleep = (): Promise<void> => Promise.resolve();
@@ -386,10 +398,11 @@ describe('station clock and the readout handshake', () => {
     assert.equal(t.stationCode, 2);
     const { SET_MS, SET_TIME, GET_TIME, GET_SYS_VAL } = proto.cmd;
     assert.deepEqual(
-      transport.sent.slice(0, 7).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
+      transport.sent.slice(0, 8).map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
       [
         proto.P_MS_REMOTE,
-        GET_TIME, // contact first
+        GET_SYS_VAL, // contact first
+        GET_TIME,
         SET_TIME,
         GET_TIME,
         proto.P_MS_DIRECT,
@@ -448,10 +461,10 @@ describe('station clock, a lost write reply', () => {
       err.readBack && Math.abs(err.readBack.offsetMs) < 100,
       String(err.readBack?.offsetMs)
     );
-    const { GET_TIME, SET_TIME } = proto.cmd;
+    const { GET_SYS_VAL, GET_TIME, SET_TIME } = proto.cmd;
     assert.deepEqual(
       transport.sent.filter((s) => s.command !== proto.cmd.SET_MS).map((s) => s.command),
-      [GET_TIME, SET_TIME, SET_TIME, GET_TIME]
+      [GET_SYS_VAL, GET_TIME, SET_TIME, SET_TIME, GET_TIME]
     );
   });
 
@@ -812,7 +825,7 @@ describe('station clock, set', () => {
       setCoupledStationTime(station, SAT_PM, { sleep: noSleep }),
     ]);
 
-    const { SET_MS, SET_TIME, GET_TIME } = proto.cmd;
+    const { SET_MS, SET_TIME, GET_TIME, GET_SYS_VAL } = proto.cmd;
     assert.deepEqual(
       transport.sent.map((s) => (s.command === SET_MS ? s.parameters[0] : s.command)),
       [
@@ -821,6 +834,7 @@ describe('station clock, set', () => {
         SET_TIME,
         GET_TIME,
         proto.P_MS_REMOTE,
+        GET_SYS_VAL,
         GET_TIME,
         SET_TIME,
         GET_TIME,
@@ -831,7 +845,7 @@ describe('station clock, set', () => {
 });
 
 describe('station clock, coupled', () => {
-  test('getCoupledStationTime: remote mode, retried GET_TIME, direct mode again', async () => {
+  test('getCoupledStationTime: remote mode, GET_SYS_VAL, retried GET_TIME, direct mode again', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
       if (command === proto.cmd.GET_TIME)
@@ -843,11 +857,72 @@ describe('station clock, coupled', () => {
 
     assert.deepEqual(transport.sent, [
       { command: proto.cmd.SET_MS, parameters: [proto.P_MS_REMOTE] },
+      { command: proto.cmd.GET_SYS_VAL, parameters: [0x00, 0x80] },
       { command: proto.cmd.GET_TIME, parameters: [] },
       { command: proto.cmd.GET_TIME, parameters: [] },
       { command: proto.cmd.SET_MS, parameters: [proto.P_MS_DIRECT] },
     ]);
     assert.equal(t.time.getTime(), SAT_PM.getTime());
+    assert.equal(t.serialNumber, 505050);
+    assert.equal(t.mode, StationMode.Clear);
+  });
+
+  test('serial number and mode from a GET_SYS_VAL reply captured on hardware', async () => {
+    // The reader in tests/fixtures/bench (2026-05-13): serial number 593656,
+    // code 10, readout mode. A coupled station answers in the same layout.
+    const bench = readFileSync(
+      new URL('../../tests/fixtures/bench/si9-bench-001.bytes.hex', import.meta.url),
+      'utf-8'
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('in '))
+      .flatMap((line) => line.slice(3).trim().split(/\s+/))
+      .map((tok) => parseInt(tok, 16));
+    const at = bench.findIndex((b, i) => b === 0x02 && bench[i + 1] === proto.cmd.GET_SYS_VAL);
+    // STX, command, length, the payload, CRC (2 bytes), ETX.
+    const reply = bench.slice(at, at + 6 + bench[at + 2]!);
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_SYS_VAL) return reply;
+      if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+      return undefined;
+    });
+
+    const t = await getCoupledStationTime(new SiMainStation(transport), { sleep: noSleep });
+
+    assert.equal(t.serialNumber, 593656);
+    assert.equal(t.mode, StationMode.Readout);
+  });
+
+  test('a set reads serial number and mode before it writes, and a bad reply stops it', async () => {
+    const station = (sysVal: Reply) =>
+      new FakeTransport((command, parameters) => {
+        if (command === proto.cmd.SET_MS) return msReply(parameters);
+        if (command === proto.cmd.GET_SYS_VAL) return sysVal;
+        if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+        if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+        return undefined;
+      });
+    const good = station(sysValReply([0x00, 0x80]));
+    const t = await setCoupledStationTime(new SiMainStation(good), SAT_PM, { sleep: noSleep });
+    assert.deepEqual(
+      commands(good).filter((c) => c !== proto.cmd.SET_MS),
+      [proto.cmd.GET_SYS_VAL, proto.cmd.GET_TIME, proto.cmd.SET_TIME, proto.cmd.GET_TIME]
+    );
+    assert.equal(t.serialNumber, 505050);
+    assert.equal(t.mode, StationMode.Clear);
+
+    for (const bad of [
+      sysValReply([0x00, 0x7f]), // short
+      sysValReply([0x01, 0x80]), // from another address
+    ]) {
+      const transport = station(bad);
+      await assert.rejects(
+        setCoupledStationTime(new SiMainStation(transport), SAT_PM, { sleep: noSleep }),
+        /GET_SYS_VAL reply/
+      );
+      assert.ok(!commands(transport).includes(proto.cmd.SET_TIME));
+    }
   });
 
   test('a retried GET_TIME is timed from its first attempt', async () => {

@@ -11,6 +11,7 @@
 
 import { proto } from '../constants.ts';
 import { arr2date, date2arr, SI_TIME_CUTOFF } from '../siProtocol.ts';
+import { STATION_CONFIG_OFFSETS } from './BaseSiStation.ts';
 import type { ISiStation } from './ISiStation.ts';
 import {
   assertMode,
@@ -36,6 +37,14 @@ export interface StationTime {
    * when it was retried). The station read its clock somewhere in it, so
    * `offsetMs` is good to ± this. */
   uncertaintyMs: number;
+}
+
+/** A coupled station's clock, with what tells the unit apart. */
+export interface CoupledStationTime extends StationTime {
+  /** The station's serial number: two units with one code differ here. */
+  serialNumber: number;
+  /** The station's mode byte, a `StationMode` value (Control, Clear, …). */
+  mode: number;
 }
 
 export interface ClockOptions {
@@ -152,6 +161,26 @@ function decode({ frame, receivedAt, sentAt }: Sample): StationTime {
     stationCode: (frame[2]! << 8) | frame[3]!,
     offsetMs: time.getTime() - receivedAt,
     uncertaintyMs: receivedAt - sentAt,
+  };
+}
+
+/** Serial number and mode, from the first 128 bytes of the station's memory.
+ * The reply: CN1 CN0, the address, then the bytes. First in a coupled
+ * session, so a station that never answers is reported asleep. */
+async function readInfo(send: CoupledSend): Promise<{ serialNumber: number; mode: number }> {
+  const [frame = []] = await send(
+    { command: proto.cmd.GET_SYS_VAL, parameters: [0x00, 0x80] },
+    true
+  );
+  if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 0x80 || frame[4] !== 0x00)
+    throw new Error(`GET_SYS_VAL reply is not 128 bytes from address 0: ${hex(frame)}`);
+  const memory = frame.slice(5);
+  const sn = STATION_CONFIG_OFFSETS.SERIAL_NUMBER.offset;
+  return {
+    serialNumber:
+      ((memory[sn]! << 24) | (memory[sn + 1]! << 16) | (memory[sn + 2]! << 8) | memory[sn + 3]!) >>>
+      0,
+    mode: memory[STATION_CONFIG_OFFSETS.MODE]!,
   };
 }
 
@@ -277,28 +306,34 @@ export async function setStationTime(
   return oneAtATime(station, async () => writeTime(await direct(station), lead, now));
 }
 
-/** Read the clock of a station coupled on top of the one in the USB port
- * (remote mode, §2.5 retries, direct mode again afterwards). Throws
- * CoupledStationAsleepError when the coupled station never answers. */
+/** Read the clock, serial number and mode of a station coupled on top of the
+ * one in the USB port (remote mode, §2.5 retries, direct mode again
+ * afterwards). Throws CoupledStationAsleepError when the coupled station
+ * never answers. */
 export async function getCoupledStationTime(
   station: ISiStation,
   options: CoupledClockOptions = {}
-): Promise<StationTime> {
-  return withCoupledStation(station, options, (send) =>
-    readQuick(send, options.now ?? Date.now, true)
-  );
+): Promise<CoupledStationTime> {
+  return withCoupledStation(station, options, async (send) => {
+    const info = await readInfo(send);
+    return { ...(await readQuick(send, options.now ?? Date.now, true)), ...info };
+  });
 }
 
 /** Set the clock of a coupled station to `date`, read it back and return its
- * offset from this computer. Reads the clock first, so an asleep station
- * (CoupledStationAsleepError) gets no write; a write never confirmed after
- * that throws ClockWriteUnknownError. Like getCoupledStationTime otherwise. */
+ * offset from this computer. Reads serial number, mode and clock first, so an
+ * asleep station (CoupledStationAsleepError) gets no write; a write never
+ * confirmed after that throws ClockWriteUnknownError. Like
+ * getCoupledStationTime otherwise. */
 export async function setCoupledStationTime(
   station: ISiStation,
   date: Date,
   options: CoupledClockOptions = {}
-): Promise<StationTime> {
+): Promise<CoupledStationTime> {
   const now = options.now ?? Date.now;
   const lead = leadOf(date, now);
-  return withCoupledStation(station, options, (send) => writeTime(send, lead, now, true));
+  return withCoupledStation(station, options, async (send) => {
+    const info = await readInfo(send);
+    return { ...(await writeTime(send, lead, now, true)), ...info };
+  });
 }

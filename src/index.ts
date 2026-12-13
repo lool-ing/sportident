@@ -120,4 +120,10 @@ export {
   getCoupledStationTime,
   setCoupledStationTime,
 } from './SiStation/stationClock.ts';
-export type { StationTime, ClockOptions, CoupledClockOptions } from './SiStation/stationClock.ts';
+export type {
+  StationTime,
+  CoupledStationTime,
+  ClockOptions,
+  CoupledClockOptions,
+} from './SiStation/stationClock.ts';
+export { StationMode } from './SiStation/BaseSiStation.ts';

@@ -66,13 +66,16 @@ export const FLAG_BITS_74 = {
   HANDSHAKE: 1 << 2,
 } as const;
 
-/** Station-mode byte values per upstream `BaseSiStation.Mode`. */
+/** Station-mode byte values (byte 0x71) per upstream `SiStationMode`, which
+ * cites SPORTident Config+ for Clear and Check. */
 export const StationMode = {
   Readout: 0x05,
   Workstation: 0x12,
   Control: 0x02,
   Start: 0x03,
   Finish: 0x04,
+  Clear: 0x07,
+  Check: 0x0a,
 } as const;
 
 export class BaseSiStation {
