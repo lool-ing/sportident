@@ -41,7 +41,7 @@ async function beep(send: CoupledSend, count: number, code?: number): Promise<vo
       `the SIGNAL reply does not carry the count ${count}, though the station may have ` +
         `beeped: ${hex(reply)}`
     );
-  // A retry can reach a station put on the reader meanwhile: its beep is not this one's.
+  // A station put on the reader after the clock read: its beep is not this one's.
   if (code !== undefined && codeOf(reply) !== code)
     throw new Error(
       `station ${codeOf(reply)} answered SIGNAL, not station ${code}: was it swapped?`
