@@ -45,14 +45,16 @@ export interface StationTime {
 export interface CoupledStationTime extends StationTime {
   /** The station's serial number: two units with one code differ here. */
   serialNumber: number;
-  /** The station's mode byte, a `StationMode` value (Control, Clear, …). */
+  /** The station's mode byte, raw: a `StationMode` value (Control, Clear, …)
+   * or another one. */
   mode: number;
 }
 
 /** A set's result: the clock read back after the write, and before it. */
 export interface SetStationTimeResult extends StationTime {
   /** The clock as read before the write; none when it could not be decoded
-   * (a clock never set, month 0), though the set still works. */
+   * (a clock never set, month 0) or timed (the computer's clock stepped back
+   * during the read), though the set still works. */
   before?: StationTime;
 }
 
@@ -140,7 +142,8 @@ const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1
 const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
 
 /** Throws unless station `code` answered `command`: a station swapped on the
- * reader must not get the write, nor lend its clock to another's serial number. */
+ * reader must not get the write, nor lend its clock to another's serial
+ * number. Only the code number is compared: two units with one code pass. */
 function assertStation(expected: number, code: number, command: string): void {
   if (code !== expected)
     throw new Error(

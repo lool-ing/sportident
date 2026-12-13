@@ -79,19 +79,20 @@ Other entry points, all exported from the package root:
   from its memory before the clock. `mode` is the raw byte: a `StationMode`
   value (`Control`, `Start`, `Finish`, `Clear`, `Check`; numbered controls
   on the bench showed `BeaconControl`, 0x32) or another one. Every reply in
-  a coupled call must come from the station that answered the memory read:
-  another one stops the call, before the write when it comes first. A station keeps wall-clock time,
-  read and set as this computer's local time; pass `{ offsetMin: 120 }`
-  to any of the four to use UTC + 120 min (CEST) instead, so a competition
-  on one fixed offset keeps it across a summer time switch. Both
-  return the station's time and its offset from the computer when the
-  reply arrived (stations read their clock as they answer), good to ±
-  the round trip; a set reads it back, and returns the clock as read
-  before the write as `before` (none when it cannot be decoded, such as a
-  clock never set). Tried on a
-  BSM8 and a BSF9 before the read-back correction below; the correction,
-  `serialNumber`, `mode`, `before` and `offsetMin` are not yet tried on
-  hardware. A coupled call (this one or
+  a call must carry the code number of the first one, in a coupled call
+  the memory read: another code stops the call, before the write when it
+  comes first. Two units with one code are not told apart this way.
+  A station keeps wall-clock time, read and set as this computer's local
+  time; pass `{ offsetMin: 120 }` to any of the four to use UTC + 120 min
+  (CEST) instead, so a competition on one fixed offset keeps it across a
+  summer time switch. Both return the station's time and its offset from
+  the computer when the reply arrived (stations read their clock as they
+  answer), good to ± the round trip; a set reads it back, and returns the
+  clock as read before the write as `before` (none when it cannot be
+  decoded or timed, such as a clock never set). Tried on a BSM8 and a BSF9
+  before the read-back correction below; the correction, `serialNumber`,
+  `mode`, `before`, `offsetMin` and the code number check are not yet
+  tried on hardware. A coupled call (this one or
   `readCoupledBackupMemory`) that cannot confirm the reader's direct mode
   afterwards throws `ReaderModeUnknownError`: its `operation` holds the
   result (the clock may be set) or the error, its `cause` the reason.
@@ -99,13 +100,14 @@ Other entry points, all exported from the package root:
   clock read back afterwards (`readBack`), when that works: the station
   may have set its clock and lost the reply. A set the station confirmed
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
-  with `before`, its `cause` the reason): the clock is set. A set reads the clock first:
-  coupled, `CoupledStationAsleepError` then means nothing was written; and
-  the time is sent ahead by half that read's round trip, at most 75 ms. A
-  read over 250 ms (`LONG_READ_MS`) is redone up to 3 times and the
-  quickest kept; when none is quick, nothing is added. A read-back more
-  than 30 ms off is corrected once, with a second write, when the write
-  and the read were quick and their round trips can explain the error.
+  with `before`, its `cause` the reason): the clock is set. A set reads
+  the clock first: coupled, `CoupledStationAsleepError` then means nothing
+  was written; and the time is sent ahead by half that read's round trip,
+  at most 75 ms. A read over 250 ms (`LONG_READ_MS`) is redone up to 3
+  times and the quickest kept; when none is quick, nothing is added. A
+  read-back more than 30 ms off is corrected once, with a second write,
+  when the write and the read were quick and their round trips can
+  explain the error.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 
