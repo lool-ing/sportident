@@ -89,13 +89,15 @@ export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
  */
 export class ClockWriteUnknownError extends Error {
   readonly readBack: StationTime | undefined;
-  constructor(cause: unknown, readBack: StationTime | undefined) {
+  /** `readError`: why reading it back failed, for the message. */
+  constructor(cause: unknown, readBack: StationTime | undefined, readError?: unknown) {
+    const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
     super(
       `the station did not confirm SET_TIME, so its clock may or may not be set ` +
-        `(${cause instanceof Error ? cause.message : String(cause)}); ` +
+        `(${why(cause)}); ` +
         (readBack
           ? `read back afterwards: ${(readBack.offsetMs / 1000).toFixed(3)} s from the computer`
-          : 'reading it back failed too'),
+          : `reading it back failed too${readError === undefined ? '' : ` (${why(readError)})`}`),
       { cause }
     );
     this.name = 'ClockWriteUnknownError';
@@ -410,11 +412,13 @@ async function writeTime(
     });
   // A write not confirmed: the station may have set its clock and lost the reply.
   const unknown = async (writeError: unknown): Promise<never> => {
+    let readError: unknown;
     const back = await verifiedRead().catch((e: unknown) => {
       if (e instanceof StationChangedError) throw e;
+      readError = e;
       return undefined;
     });
-    throw new ClockWriteUnknownError(writeError, back);
+    throw new ClockWriteUnknownError(writeError, back, readError);
   };
   const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch(unknown);
   const back = await readBack();
