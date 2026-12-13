@@ -1027,6 +1027,30 @@ describe('station clock, coupled', () => {
     assert.ok(!commands(transport).includes(proto.cmd.SET_TIME));
   });
 
+  test('another station on a redo, even with a reply of the wrong length, stops the set', async () => {
+    // Station 31 answers the first read in 300 ms; station 2 the redos, 8 bytes, in 350 ms.
+    let clock = SAT_PM.getTime();
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.SET_TIME) return timeReply(command, parameters);
+      if (command === proto.cmd.GET_TIME) {
+        clock += nth === 0 ? 300 : 350;
+        return nth === 0
+          ? timeReply(command, SAT_PM_BYTES)
+          : frame(command, [0x00, 0x02, ...SAT_PM_BYTES.slice(1)]);
+      }
+      return undefined;
+    });
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+        sleep: noSleep,
+        now: () => clock,
+      }),
+      /station 2 answered/
+    );
+    assert.ok(!commands(transport).includes(proto.cmd.SET_TIME));
+  });
+
   test('a lost write reply and another station reading back: no read-back to trust', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
