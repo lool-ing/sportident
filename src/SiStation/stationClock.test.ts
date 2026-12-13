@@ -507,7 +507,10 @@ describe('station clock, a lost write reply', () => {
     assert.ok(err instanceof ClockReadBackError, String(err));
     assert.equal(err.written, true);
     assert.equal(err.before?.time.getTime(), SAT_PM.getTime());
-    assert.match(err.message, /confirmed SET_TIME, but reading the clock back failed/);
+    assert.match(
+      err.message,
+      /confirmed SET_TIME, but reading the clock back or checking the unit failed/
+    );
     assert.ok(err.cause instanceof Error);
   });
 
@@ -1848,6 +1851,57 @@ describe('station clock, contact, late replies and timing around the write', () 
         ClockReadBackError,
         set.name
       );
+      assert.equal(s.ahead.length, 1, set.name);
+    }
+  });
+
+  /** A station behind a link whose GET_TIME or SET_TIME `nth` sees the
+   * computer's clock step `step` ms back; a clock that never steps does not. */
+  const steppedOn = (command: number, nth: number, step: number, legMs = 4) => {
+    let back = 0;
+    const s = linkedStation(
+      (c, n) => {
+        if (c === SET_MS) return 4;
+        if (c !== command || n !== nth) return legMs;
+        back = step;
+        return legMs - step;
+      },
+      () => 4
+    );
+    return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + back } });
+  };
+
+  test('a pause on the computer between its clock reads stays within the uncertainty', async () => {
+    // Every read of either clock takes 30 ms (a busy or paused process).
+    for (const get of [getStationTime, getCoupledStationTime]) {
+      const s = linkedStation(
+        () => 4,
+        () => 4
+      );
+      const slow = () => (s.clock += 30);
+      const t = await get(new SiMainStation(s.transport), {
+        ...s.options,
+        now: slow,
+        elapsed: slow,
+      });
+      assert.ok(
+        Math.abs(t.offsetMs) <= t.uncertaintyMs,
+        `${get.name}: ${t.offsetMs} ± ${t.uncertaintyMs}`
+      );
+    }
+  });
+
+  test('a redo the computer clock stepped during does not void the read before it', async () => {
+    const s = steppedOn(GET_TIME, 1, 190, 296);
+    const t = await getStationTime(new SiMainStation(s.transport), s.options);
+    assert.equal(t.uncertaintyMs, 300);
+  });
+
+  test('a computer clock stepped during the write: no correction', async () => {
+    // Without the step, the station lands 60 ms behind and is corrected.
+    for (const set of [setStationTime, setCoupledStationTime]) {
+      const s = steppedOn(SET_TIME, 0, 150, 125);
+      await set(new SiMainStation(s.transport), new Date(s.clock), s.options);
       assert.equal(s.ahead.length, 1, set.name);
     }
   });
