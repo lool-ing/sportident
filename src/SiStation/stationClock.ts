@@ -176,12 +176,20 @@ async function sample(send: CoupledSend, now: () => number): Promise<Sample> {
  * times and the quickest kept. Not after a retried one: the retry's own reply
  * may still come, and be taken for the redo's. A redo that fails keeps what
  * there is. */
-async function quickSample(send: CoupledSend, now: () => number): Promise<Sample> {
+async function quickSample(send: CoupledSend, now: () => number, code?: number): Promise<Sample> {
   let best = await sample(send, now);
+  // Every reply, not only the quickest kept, must come from one station.
+  const station = code ?? (isTimeReply(best.frame) ? codeOf(best.frame) : undefined);
+  const check = (s: Sample) => {
+    if (station !== undefined && isTimeReply(s.frame))
+      assertStation(station, codeOf(s.frame), 'GET_TIME');
+  };
+  check(best);
   let last = best;
   for (let i = 0; i < 3 && !last.retried && trip(best) > LONG_READ_MS; i++) {
     const next = await sample(send, now).catch(() => undefined);
     if (!next) break;
+    check(next);
     last = next;
     if (trip(next) < trip(best)) best = next;
   }
@@ -269,8 +277,8 @@ async function readInfo(
 }
 
 /** The clock, from the quickest of up to 4 reads (see quickSample). */
-const readQuick = async (send: CoupledSend, clock: Clock): Promise<StationTime> =>
-  decode(await quickSample(send, clock.now), clock.offsetMin);
+const readQuick = async (send: CoupledSend, clock: Clock, code?: number): Promise<StationTime> =>
+  decode(await quickSample(send, clock.now, code), clock.offsetMin);
 
 /** `date` minus the computer's clock; throws before anything is sent when the
  * station cannot hold the date (it keeps a two-digit year, read as 20yy). */
@@ -309,7 +317,7 @@ async function writeOnce(
     assertStation(code, codeOf(reply), 'SET_TIME');
   } catch (writeError) {
     // The station may have set its clock and lost the reply: read it back.
-    const readBack = await readQuick(send, clock).catch(() => undefined);
+    const readBack = await readQuick(send, clock, code).catch(() => undefined);
     throw new ClockWriteUnknownError(writeError, readBack);
   }
   return now() - sentAt!;
@@ -333,10 +341,9 @@ async function writeTime(
   code?: number
 ): Promise<SetStationTimeResult> {
   // Contact and timing only: a clock never set (month 0) is no reason not to set it.
-  const first = await quickSample(send, clock.now);
+  const first = await quickSample(send, clock.now, code);
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
-  const station = code ?? codeOf(first.frame);
-  assertStation(station, codeOf(first.frame), 'GET_TIME');
+  const station = codeOf(first.frame);
   let before: StationTime | undefined;
   try {
     // Not a read the computer's clock stepped back during: its timing is void.
@@ -350,14 +357,9 @@ async function writeTime(
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
-    readQuick(send, clock)
-      .then((t) => {
-        assertStation(station, t.stationCode, 'GET_TIME');
-        return t;
-      })
-      .catch((e: unknown) => {
-        throw new ClockReadBackError(e, before);
-      });
+    readQuick(send, clock, station).catch((e: unknown) => {
+      throw new ClockReadBackError(e, before);
+    });
   const writeTrip = await writeOnce(send, lead + ahead, clock, station);
   const back = await readBack();
   const error = back.offsetMs - lead;
@@ -423,9 +425,7 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const t = await readQuick(send, clock);
-    assertStation(code, t.stationCode, 'GET_TIME');
-    return { ...t, ...info };
+    return { ...(await readQuick(send, clock, code)), ...info };
   });
 }
 
