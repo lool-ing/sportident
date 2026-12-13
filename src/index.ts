@@ -123,6 +123,7 @@ export {
 export type {
   StationTime,
   CoupledStationTime,
+  SetStationTimeResult,
   ClockOptions,
   CoupledClockOptions,
 } from './SiStation/stationClock.ts';

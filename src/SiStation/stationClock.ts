@@ -47,6 +47,13 @@ export interface CoupledStationTime extends StationTime {
   mode: number;
 }
 
+/** A set's result: the clock read back after the write, and before it. */
+export interface SetStationTimeResult extends StationTime {
+  /** The clock as read before the write; none when it could not be decoded
+   * (a clock never set, month 0), though the set still works. */
+  before?: StationTime;
+}
+
 export interface ClockOptions {
   /** The computer's clock (tests inject one). Default: Date.now. */
   now?: () => number;
@@ -236,10 +243,17 @@ async function writeTime(
   lead: number,
   now: () => number,
   asleepOnExhaustion = false
-): Promise<StationTime> {
+): Promise<SetStationTimeResult> {
   // Contact and timing only: a clock never set (month 0) is no reason not to set it.
   const first = await quickSample(send, now, asleepOnExhaustion);
   if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
+  let before: StationTime | undefined;
+  try {
+    before = decode(first);
+  } catch {
+    // A clock never set: no `before`.
+  }
+  const withBefore = (t: StationTime): SetStationTimeResult => (before ? { ...t, before } : t);
   const roundTrip = trip(first);
   // Never behind: a computer clock stepped back makes the round trip negative.
   const ahead = roundTrip > LONG_READ_MS ? 0 : Math.max(0, Math.min(roundTrip / 2, MAX_AHEAD_MS));
@@ -267,9 +281,9 @@ async function writeTime(
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
-    return back;
+    return withBefore(back);
   await writeOnce(send, lead + ahead - error, now);
-  return readBack();
+  return withBefore(await readBack());
 }
 
 /** Sends to the station in the USB port, after claiming direct mode (as
@@ -293,14 +307,15 @@ export async function getStationTime(
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
- * `new Date()`), read it back and return its offset from this computer.
- * Reads the clock first to time the link: the time is sent ahead by the
- * one-way delay. A write never confirmed throws ClockWriteUnknownError. */
+ * `new Date()`), read it back and return its offset from this computer, with
+ * the clock as read before (`before`). Reads the clock first to time the
+ * link: the time is sent ahead by the one-way delay. A write never confirmed
+ * throws ClockWriteUnknownError. */
 export async function setStationTime(
   station: ISiStation,
   date: Date,
   options: ClockOptions = {}
-): Promise<StationTime> {
+): Promise<SetStationTimeResult> {
   const now = options.now ?? Date.now;
   const lead = leadOf(date, now);
   return oneAtATime(station, async () => writeTime(await direct(station), lead, now));
@@ -329,7 +344,7 @@ export async function setCoupledStationTime(
   station: ISiStation,
   date: Date,
   options: CoupledClockOptions = {}
-): Promise<CoupledStationTime> {
+): Promise<CoupledStationTime & SetStationTimeResult> {
   const now = options.now ?? Date.now;
   const lead = leadOf(date, now);
   return withCoupledStation(station, options, async (send) => {
