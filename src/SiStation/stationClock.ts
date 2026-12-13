@@ -282,29 +282,33 @@ function decode({ frame, receivedAt, sentAt }: Sample, offsetMin: number | undef
 
 /** Code, serial number and mode, from the first 128 bytes of the station's
  * memory. The reply: CN1 CN0, the address, then the bytes. First in a coupled
- * session, so a station that never answers is reported asleep. `again`: a
- * check after a write, sent once, so a late reply to a first try cannot pass
- * for another unit's. */
+ * session, so a station that never answers is reported asleep. With
+ * `expected`, a check after a write: sent once, so a late reply to a first
+ * try cannot pass for another unit's, and another serial number or code
+ * throws even from a reply too short to use. */
 async function readInfo(
   send: CoupledSend,
-  again = false
+  expected?: { code: number; serialNumber: number }
 ): Promise<{ code: number; serialNumber: number; mode: number }> {
+  const again = expected !== undefined;
   const [frame = []] = await send(
     { command: proto.cmd.GET_SYS_VAL, parameters: [0x00, 0x80] },
     !again,
     again
   );
-  if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 0x80 || frame[4] !== 0x00)
-    throw new Error(`GET_SYS_VAL reply is not 128 bytes from address 0: ${hex(frame)}`);
   const memory = frame.slice(5);
   const sn = STATION_CONFIG_OFFSETS.SERIAL_NUMBER.offset;
-  return {
-    code: codeOf(frame),
-    serialNumber:
-      ((memory[sn]! << 24) | (memory[sn + 1]! << 16) | (memory[sn + 2]! << 8) | memory[sn + 3]!) >>>
-      0,
-    mode: memory[STATION_CONFIG_OFFSETS.MODE]!,
-  };
+  const serialNumber =
+    ((memory[sn]! << 24) | (memory[sn + 1]! << 16) | (memory[sn + 2]! << 8) | memory[sn + 3]!) >>>
+    0;
+  if (expected) {
+    if (frame[4] === 0x00 && memory.length >= sn + 4 && serialNumber !== expected.serialNumber)
+      throw new StationChangedError(expected.serialNumber, serialNumber);
+    if (frame.length >= 4) assertStation(expected.code, codeOf(frame), 'GET_SYS_VAL');
+  }
+  if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 0x80 || frame[4] !== 0x00)
+    throw new Error(`GET_SYS_VAL reply is not 128 bytes from address 0: ${hex(frame)}`);
+  return { code: codeOf(frame), serialNumber, mode: memory[STATION_CONFIG_OFFSETS.MODE]! };
 }
 
 /** The clock, from the quickest of up to 4 reads (see quickSample). */
@@ -501,10 +505,7 @@ export async function setCoupledStationTime(
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     const sameUnit = async () => {
-      const found = await readInfo(send, true);
-      if (found.serialNumber !== info.serialNumber)
-        throw new StationChangedError(info.serialNumber, found.serialNumber);
-      assertStation(code, found.code, 'GET_SYS_VAL');
+      await readInfo(send, { code, serialNumber: info.serialNumber });
     };
     return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };
   });
