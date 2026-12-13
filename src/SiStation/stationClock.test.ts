@@ -1567,6 +1567,27 @@ describe('station clock, a unit swapped during a coupled set', () => {
     }
   });
 
+  test('a lost write reply and another code in a short unit check: the error names it', async () => {
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === proto.cmd.SET_MS) return msReply(parameters);
+      if (command === proto.cmd.GET_SYS_VAL)
+        return nth === 0 ? info(31, 101) : frame(command, [0x00, 32]);
+      if (command === proto.cmd.GET_TIME) return timeReply(command, SAT_PM_BYTES);
+      return undefined; // SET_TIME's reply is lost
+    });
+    const err: unknown = await setCoupledStationTime(
+      new SiMainStation(transport),
+      SAT_PM,
+      fast
+    ).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof ClockWriteUnknownError, String(err));
+    assert.equal(err.readBack, undefined);
+    assert.match(err.message, /reading it back failed too \(station 32 answered GET_SYS_VAL/);
+  });
+
   test('the check after the write wants the code number as well as the serial number', async () => {
     const transport = new FakeTransport((command, parameters, nth) => {
       if (command === proto.cmd.SET_MS) return msReply(parameters);
