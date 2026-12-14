@@ -2722,7 +2722,7 @@ describe('station clock, contact, late replies and timing around the write', () 
           CoupledStationAsleepError,
         ],
         [
-          // As seen through a BSM7: each memory read refused, six NAKs in all.
+          // As seen through a BSM7, which refused each memory read: no unit to set.
           'asleep, refused',
           () => lateStation((c, nth, p) => (c === GET_SYS_VAL ? 'nak' : beeped(c, nth, p))),
           0,
@@ -3052,39 +3052,80 @@ describe('station clock, contact, late replies and timing around the write', () 
     });
 
     test('signalWithinMs: none for a result past the limit, as the time status', async () => {
-      // A set corrected once: |offsetMs| + uncertaintyMs is about 65 ms.
-      for (const [within, beep, sent] of [
-        [undefined, 'confirmed', 1],
-        [500, 'confirmed', 1],
-        [20, 'withheld', 0],
-      ] as const) {
+      // A set corrected once: |offsetMs| + uncertaintyMs is about 135 ms.
+      const set = async (within?: number) => {
         const s = lateStation();
         const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
           ...s.options,
           signal: true,
           ...(within === undefined ? {} : { signalWithinMs: within }),
         });
-        const off = Math.abs(t.offsetMs) + t.uncertaintyMs;
-        assert.ok(off > 20 && off < 500, `${off}`);
-        assert.equal(t.beep, beep, `${within}`);
-        assert.equal(signals(s.transport).length, sent, `${within}`);
-        assert.equal(writes(s.transport), 2, `${within}`);
+        assert.equal(writes(s.transport), 2);
         assert.deepEqual(s.transport.sent.at(-1), {
           command: SET_MS,
           parameters: [proto.P_MS_DIRECT],
         });
+        return {
+          t,
+          sent: signals(s.transport).length,
+          off: Math.abs(t.offsetMs) + t.uncertaintyMs,
+        };
+      };
+      const { off } = await set();
+      assert.ok(off > 20 && off < 500, `${off}`);
+      // The limit is the last good value; 0 is a limit too.
+      for (const [within, beep, sent] of [
+        [undefined, 'confirmed', 1],
+        [500, 'confirmed', 1],
+        [off, 'confirmed', 1],
+        [off - 0.001, 'withheld', 0],
+        [0, 'withheld', 0],
+      ] as const) {
+        const r = await set(within);
+        assert.deepEqual([r.t.beep, r.sent], [beep, sent], `${within}`);
+      }
+    });
+
+    test('signalWithinMs: a station far behind, its offset not undone by its sign', async () => {
+      // SET_TIME confirmed but not applied: the station stays 2 s behind, too far
+      // off for a correction.
+      for (const [within, beep] of [
+        [undefined, 'confirmed'],
+        [500, 'withheld'],
+      ] as const) {
+        const s = linkedStation(
+          (c) => (c === SET_MS ? 4 : 125),
+          () => 4,
+          (c, nth, p) => (c === SET_TIME ? frame(SET_TIME, [0x00, 0x1f, ...p]) : beeped(c, nth, p))
+        );
+        s.truth = -2000;
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: true,
+          ...(within === undefined ? {} : { signalWithinMs: within }),
+        });
+        assert.ok(t.offsetMs < -1800, `${t.offsetMs}`);
+        assert.equal(t.beep, beep, `${within}`);
+        assert.equal(writes(s.transport), 1);
       }
     });
 
     test('signalWithinMs that is no limit throws before anything is sent', async () => {
       // An object with no string form too: the error is still a RangeError.
       const odd = JSON.parse('{"toString":null}') as number;
-      for (const within of [-1, NaN, Infinity, odd]) {
+      // Without signal too: a wrong setting shows before the day it is used.
+      for (const [within, signal] of [
+        [-1, true],
+        [NaN, true],
+        [Infinity, true],
+        [odd, true],
+        [-1, false],
+      ] as const) {
         const s = lateStation();
         await assert.rejects(
           setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
             ...s.options,
-            signal: true,
+            signal,
             signalWithinMs: within,
           }),
           RangeError,
