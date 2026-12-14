@@ -311,6 +311,8 @@ interface Sample {
    * request, until now or `reading`: a pause between the two clock reads at
    * the reply hides no step. */
   held: (reading?: Reading) => boolean;
+  /** The reading that timed the reply. */
+  reply: Reading;
 }
 
 const trip = (s: Sample): number => s.trip;
@@ -335,7 +337,14 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
     const fromReply = since.stop(end);
     return fromReply.trip >= 0 && request.stop(fromReply).trip >= 0;
   };
-  return { frame, receivedAt: stopped.at, trip: stopped.trip, retried: attempts > 1, held };
+  return {
+    frame,
+    receivedAt: stopped.at,
+    trip: stopped.trip,
+    retried: attempts > 1,
+    held,
+    reply: stopped,
+  };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
@@ -493,7 +502,7 @@ async function checkUnit(
  * says whether the computer's clock has held since that read's reply. */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number) => {
   const s = await quickSample(send, clock, code);
-  return { t: decode(s, clock.offsetMin), held: s.held, stepped: s.stepped };
+  return { t: decode(s, clock.offsetMin), held: s.held, stepped: s.stepped, reply: s.reply };
 };
 
 /** A time the station cannot hold, found before it was sent. */
@@ -528,10 +537,15 @@ async function writeOnce(
   lead: number,
   clock: Clock,
   code: number,
-  from?: Reading
+  from?: Reading,
+  since?: Reading
 ): Promise<number> {
   const { offsetMin } = clock;
-  const watch = stopwatch(clock, from);
+  const start = from ?? reading(clock);
+  // Sent only if the computer's clock held since `since`, its own reading included.
+  if (since !== undefined && span(since, start) < 0)
+    throw new Error(`the computer's clock stepped before SET_TIME: not sent`);
+  const watch = stopwatch(clock, start);
   const sentAt = watch.startedAt;
   assertHolds(sentAt + lead, offsetMin);
   const parameters =
@@ -600,8 +614,10 @@ async function writeTime(
     if ('t' in read && failed.length === 0) {
       const end = reading(clock);
       if (read.held(end)) {
-        const steady = !read.stepped && (since === undefined || span(since, end) >= 0);
-        return { t: read.t, steady };
+        const steady =
+          !read.stepped &&
+          (since === undefined || (span(since, read.reply) >= 0 && span(since, end) >= 0));
+        return { t: read.t, steady, end };
       }
       failed.push(new Error(SETTLED));
     }
@@ -640,7 +656,7 @@ async function writeTime(
     }
   );
   // Not steady from the write on: a step would pass for the write's error.
-  const { t: back, steady } = await readBack(start);
+  const { t: back, steady, end } = await readBack(start);
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
@@ -658,7 +674,7 @@ async function writeTime(
   // The first write was confirmed, so a correction not confirmed (or not sent,
   // past 2099) leaves the clock set, and the read-back says how well; one
   // another unit confirmed does not.
-  await writeOnce(send, lead + ahead - error, clock, station).catch((e: unknown) =>
+  await writeOnce(send, lead + ahead - error, clock, station, undefined, end).catch((e: unknown) =>
     e instanceof OtherStationError ? unknown(e) : undefined
   );
   return withBefore((await readBack()).t);
