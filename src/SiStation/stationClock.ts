@@ -535,8 +535,9 @@ function leadOf(date: Date, { now, offsetMin }: Clock): number {
 
 /** SET_TIME of the computer's clock plus `lead`, to station `code`, once:
  * a retry could reach a unit put on the reader meanwhile. Returns the round
- * trip; throws when that station did not confirm it, or NotSentError before
- * sending a time the station cannot hold. */
+ * trip; throws when that station did not confirm it, NotSentError before
+ * sending a time the station cannot hold, and an Error before sending when
+ * the computer's clock stepped since `since`. */
 async function writeOnce(
   send: CoupledSend,
   lead: number,
@@ -609,7 +610,8 @@ async function writeTime(
   const rank = (e: unknown) =>
     e instanceof StationChangedError ? 2 : e instanceof OtherStationError ? 1 : 0;
   // `steady`: the computer's clock held from `since` until the read was
-  // approved, on the one reading that approves it, and no read saw a step.
+  // approved, on the one reading that approves it: over the whole, up to the
+  // kept reply, and between any two readings in a row.
   const verifiedRead = async (since?: Reading) => {
     const read = await readQuick(send, clock, station).catch((error: unknown) => ({ error }));
     const failed = await sameUnit(true).then(
@@ -677,9 +679,9 @@ async function writeTime(
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
     return withBefore(back);
-  // The first write was confirmed, so a correction not confirmed (or not sent,
-  // past 2099) leaves the clock set, and the read-back says how well; one
-  // another unit confirmed does not.
+  // The first write was confirmed, so a correction not confirmed (or not sent:
+  // past 2099, or a step since the read-back) leaves the clock set, and the
+  // read-back says how well; one another unit confirmed does not.
   await writeOnce(send, lead + ahead - error, clock, station, undefined, end).catch((e: unknown) =>
     e instanceof OtherStationError ? unknown(e) : undefined
   );
