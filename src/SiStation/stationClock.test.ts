@@ -2311,8 +2311,13 @@ describe('station clock, contact, late replies and timing around the write', () 
     });
 
     test('none for another unit, a clock that stepped, or an asleep unit', async () => {
-      // [name, station, SET_TIME sent]
-      const cases: [string, () => ReturnType<typeof linkedStation>, number][] = [
+      // [name, station, SET_TIME sent, error]
+      const cases: [
+        string,
+        () => ReturnType<typeof linkedStation>,
+        number,
+        new (...a: never[]) => Error,
+      ][] = [
         [
           // Found at the check after the correction's read-back: both writes confirmed.
           'same code, another serial number at the last check',
@@ -2321,6 +2326,7 @@ describe('station clock, contact, late replies and timing around the write', () 
               c === GET_SYS_VAL && nth === 3 ? memoryOf(31, 102, p) : beeped(c, nth, p)
             ),
           2,
+          StationChangedError,
         ],
         [
           'another code after the first write',
@@ -2329,15 +2335,17 @@ describe('station clock, contact, late replies and timing around the write', () 
               c === GET_SYS_VAL && nth > 1 ? memoryOf(32, 505050, p) : beeped(c, nth, p)
             ),
           1,
+          ClockReadBackError,
         ],
-        ['a clock that stepped', () => steppedOn(GET_SYS_VAL, 2, 1000, 125), 1],
+        ['a clock that stepped', () => steppedOn(GET_SYS_VAL, 2, 1000, 125), 1, ClockReadBackError],
         [
           'asleep',
           () => lateStation((c, nth, p) => (c === GET_SYS_VAL ? 'silent' : beeped(c, nth, p))),
           0,
+          CoupledStationAsleepError,
         ],
       ];
-      for (const [name, make, written] of cases) {
+      for (const [name, make, written, error] of cases) {
         const s = make();
         await assert.rejects(
           setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
@@ -2345,6 +2353,7 @@ describe('station clock, contact, late replies and timing around the write', () 
             ...s.options,
             signal: true,
           }),
+          (e: unknown) => e instanceof error || assert.fail(`${name}: ${String(e)}`),
           name
         );
         assert.equal(signals(s.transport).length, 0, name);
@@ -2355,6 +2364,28 @@ describe('station clock, contact, late replies and timing around the write', () 
           name
         );
       }
+    });
+
+    test('none when the computer clock stepped during a write, the correction too', async () => {
+      // Each set resolves: the read-back holds. The step makes the write's timing unsure.
+      for (const nth of [0, 1]) {
+        const s = steppedOn(SET_TIME, nth, 1000, 125);
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: true,
+        });
+        assert.equal(t.beep, 'withheld', `SET_TIME ${nth}`);
+        assert.equal(signals(s.transport).length, 0, `SET_TIME ${nth}`);
+      }
+    });
+
+    test('signal is read when the set is called', async () => {
+      const s = lateStation();
+      const options: { signal?: boolean } = { ...s.options, signal: false };
+      const set = setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), options);
+      options.signal = true;
+      assert.equal((await set).beep, undefined);
+      assert.equal(signals(s.transport).length, 0);
     });
 
     test('a lost or wrong signal reply: the clock is set, no more F9 or F6', async () => {

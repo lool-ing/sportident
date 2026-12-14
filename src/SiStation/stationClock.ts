@@ -55,8 +55,9 @@ export interface CoupledStationTime extends StationTime {
 export interface CoupledSetResult extends CoupledStationTime, SetStationTimeResult {
   /** The confirmation beep: `confirmed`, the station answered SIGNAL;
    * `unconfirmed`, SIGNAL went out without a valid answer, so it may have
-   * beeped; `withheld`, none was sent, as a SET_TIME (the correction) was not
-   * confirmed. The clock result stands either way. */
+   * beeped, or another unit did; `withheld`, none was sent, as a SET_TIME
+   * (the correction) was not confirmed, or the computer's clock stepped
+   * while one went. The clock result stands either way. */
   beep?: 'confirmed' | 'unconfirmed' | 'withheld';
 }
 
@@ -139,7 +140,9 @@ export type CoupledSetOptions = CoupledClockOptions & {
   expectSerial?: number;
   /** Make the station beep once (SIGNAL, count 1) at the end of a set that
    * worked, in the same session: after the last read-back and unit check,
-   * and only when every SET_TIME was confirmed. Default false. */
+   * and only when every SET_TIME was confirmed, with no step of the
+   * computer's clock while it went. Not a judgement of the offset: that is
+   * in the result. Default false. */
   signal?: boolean;
 };
 
@@ -496,7 +499,7 @@ async function writeOnce(
  * code) right before the first write, and after each read-back, failed or
  * not, before a correction is written and before the result is returned.
  * Anything thrown before the first write means nothing was written;
- * `confirmed` says every SET_TIME sent was confirmed. `lead` is the time to set
+ * `sure` says every SET_TIME sent was confirmed, and timed with no clock step. `lead` is the time to set
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read checks the station
  * before anything is written, and times the link (the time in it need not be
@@ -512,7 +515,7 @@ async function writeTime(
   clock: Clock,
   code?: number,
   sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve()
-): Promise<{ time: SetStationTimeResult; confirmed: boolean }> {
+): Promise<{ time: SetStationTimeResult; sure: boolean }> {
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
   const first = await quickSample(send, clock, code, true);
@@ -584,17 +587,18 @@ async function writeTime(
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
-    return { time: withBefore(back), confirmed: true };
+    return { time: withBefore(back), sure: writeTrip >= 0 };
   // The first write was confirmed, so a correction not confirmed (or not sent,
   // past 2099) leaves the clock set, and the read-back says how well; one
   // another unit confirmed does not.
-  let confirmed = true;
-  await writeOnce(send, lead + ahead - error, clock, station).catch((e: unknown) => {
-    if (e instanceof OtherStationError) return unknown(e);
-    // Not sent at all (past 2099) is no write left unconfirmed.
-    if (!(e instanceof NotSentError)) confirmed = false;
-  });
-  return { time: withBefore(await readBack()), confirmed };
+  const fixTrip = await writeOnce(send, lead + ahead - error, clock, station).catch(
+    (e: unknown) => {
+      if (e instanceof OtherStationError) return unknown(e);
+      // Not sent at all (past 2099) is no write left unconfirmed.
+      return e instanceof NotSentError ? 0 : -1;
+    }
+  );
+  return { time: withBefore(await readBack()), sure: fixTrip >= 0 };
 }
 
 /** Read the clock of the station in the USB port. */
@@ -662,17 +666,17 @@ export async function setCoupledStationTime(
 ): Promise<CoupledSetResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
-  const { expectSerial } = options;
+  const { expectSerial, signal = false } = options;
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
       throw new StationChangedError(expectSerial, info.serialNumber, false);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
-    const { time, confirmed } = await writeTime(send, lead, clock, code, sameUnit);
+    const { time, sure } = await writeTime(send, lead, clock, code, sameUnit);
     const result = { ...time, ...info };
-    if (!options.signal) return result;
-    if (!confirmed) return { ...result, beep: 'withheld' as const };
+    if (!signal) return result;
+    if (!sure) return { ...result, beep: 'withheld' as const };
     // Once, and whatever comes of it the clock stands: no retry, no write.
     return {
       ...result,

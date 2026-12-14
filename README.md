@@ -144,11 +144,14 @@ Other entry points, all exported from the package root:
   sent. `setCoupledStationTime(station, date, { signal: true })` also
   makes the station beep once, in the same session: after the last
   read-back and unit check, before direct mode is restored, and only when
-  every SET_TIME sent was confirmed. The result's `beep` says how it went:
-  `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the station may
-  have beeped) or `withheld` (a correction was not confirmed, so no
-  SIGNAL). SIGNAL is sent once; whatever comes of it, the clock result
-  stands and nothing is written again. A set that throws sends no SIGNAL.
+  every SET_TIME sent was confirmed, with no step of the computer's clock
+  while it went. The result's `beep` says how it went: `confirmed`,
+  `unconfirmed` (SIGNAL got no valid reply; the station may have beeped)
+  or `withheld` (no SIGNAL). It does not judge the offset: that is in the
+  result. SIGNAL is sent once; whatever comes of it, the clock result
+  stands and nothing is written again. A set that throws sends no SIGNAL,
+  but for `ReaderModeUnknownError`: its `operation` holds the result, with
+  `beep`.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 - `signal(station, count)` makes the station in the USB port beep `count`
