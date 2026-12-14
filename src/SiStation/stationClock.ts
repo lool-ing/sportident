@@ -691,7 +691,7 @@ async function writeTime(
 /** Sends to the station in the USB port, after claiming direct mode (as
  * readCards does) so the answer cannot come from a coupled station. Callers
  * run inside oneAtATime, so no coupled operation switches the mode between. */
-async function direct(station: ISiStation): Promise<CoupledSend> {
+export async function direct(station: ISiStation): Promise<CoupledSend> {
   const [reply] = await station.sendMessage({
     command: proto.cmd.SET_MS,
     parameters: [proto.P_MS_DIRECT],
