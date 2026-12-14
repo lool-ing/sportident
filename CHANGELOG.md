@@ -7,8 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-12-14
 
-A confirmation beep after a checked clock set, a beep only the chosen unit
-gives, and backups without old records past the pointer.
+A confirmation beep after a checked clock set, a serial number check
+before a beep, and backups without old records past the pointer.
 
 SPORTident's configuration software was seen on hardware sending SIGNAL
 right after a confirmed SET_TIME and before restoring direct mode; the beep
@@ -25,19 +25,23 @@ whose records match those SPORTident's configuration software showed.
   and unit check and before direct mode returns. No beep when a SET_TIME,
   the correction included, was unconfirmed, when a step of the computer's
   clock was seen from a write until its read-back was approved, or when the
-  set throws. The result's `beep` is `confirmed`, `unconfirmed` (SIGNAL got
-  no valid reply; the station may have beeped) or `withheld`. SIGNAL is
-  sent once, and nothing is written again whatever comes of it. A `signal`
-  that is not a boolean throws a `TypeError` before anything is sent.
+  set throws before SIGNAL. If only restoring direct mode fails afterwards,
+  `ReaderModeUnknownError.operation` holds the set's result, `beep`
+  included: the clock is set, and the unit may have beeped. The result's
+  `beep` is `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the
+  station may have beeped) or `withheld`. SIGNAL is sent once, and nothing
+  is written again whatever comes of it. A `signal` that is not a boolean
+  throws a `TypeError` before anything is sent.
 - `signalWithinMs`: beep only when `abs(offsetMs) + uncertaintyMs` is at
   most this, the same limit that makes the time good. Without it the beep
   does not judge the offset. A value that is not a finite number of ms, 0
   or more, throws a `RangeError` before anything is sent.
 - `signalCoupled(station, count, { expectSerial })` reads the unit's serial
-  number first and again right before SIGNAL: another unit, even with the
-  same station code, throws `StationChangedError` with `wrote: false` and
-  gets no SIGNAL. A very late reply to the first memory read can make the
-  call fail without a beep; it can be made again.
+  number first and again right before SIGNAL: another unit found there,
+  even with the same station code, throws `StationChangedError` with
+  `wrote: false` and gets no SIGNAL. A unit swapped right after the last
+  check cannot be ruled out. A very late reply to the first memory read
+  can make the call fail without a beep; it can be made again.
 
 ### Changed
 
