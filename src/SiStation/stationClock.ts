@@ -53,8 +53,8 @@ export interface CoupledStationTime extends StationTime {
 /** A set's result: the clock read back after the write, and before it. */
 export interface SetStationTimeResult extends StationTime {
   /** The clock as read before the write; none when it could not be decoded
-   * (a clock never set, month 0) or timed (the computer's clock stepped back
-   * during the read), though the set still works. */
+   * (a clock never set, month 0) or timed (the computer's clock stepped
+   * between the read and the write), though the set still works. */
   before?: StationTime;
 }
 
@@ -63,7 +63,7 @@ export interface ClockOptions {
   now?: () => number;
   /** A clock that never steps, in ms, to tell whether `now` stepped during a
    * round trip (tests inject one). Default: performance.now, or `now` when
-   * only that is given. */
+   * only that is given: then a step is not surely seen. */
   elapsed?: () => number;
   /** Keep the station at UTC plus this many minutes (120 for CEST) rather
    * than this computer's local time: a competition on one fixed offset
@@ -88,7 +88,7 @@ function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
 
 /** A read is approved only after its unit check: the computer's clock must
  * not have stepped from the read's reply until then. */
-const SETTLED = `the computer's clock stepped before the read was checked: no offset to show`;
+const SETTLED = `the computer's clock stepped before the read was approved: no offset to show`;
 
 /** More than this between the two clocks over a round trip: `now` stepped. */
 const STEPPED_MS = 10;
@@ -210,23 +210,23 @@ export class ClockReadBackError extends Error {
 }
 
 /** The unit on the reader changed during a coupled call: the serial number
- * read last is not the one read first. With `wrote`, SET_TIME was sent and
- * which unit got it, if any, is unknown; without, nothing was written. */
+ * read last is not the one read first, or not the one expected
+ * (expectSerial). With `wrote`, SET_TIME was sent and which unit got it, if
+ * any, is unknown; without, nothing was written. */
 export class StationChangedError extends Error {
   /** Read first, or expected (expectSerial). */
   readonly serialNumber: number;
-  /** Read last. */
+  /** Found on the reader instead. */
   readonly found: number;
   /** SET_TIME was sent before the change was found. */
   readonly wrote: boolean;
-  /** The station code read first in the session. */
+  /** The station code the session read first: of `serialNumber`'s unit, or
+   * with expectSerial, of `found`'s. */
   readonly stationCode: number | undefined;
   constructor(serialNumber: number, found: number, wrote = true, stationCode?: number) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
-        (wrote
-          ? `which one got SET_TIME is unknown; check both`
-          : `nothing was written, and a clock read may be either unit's`)
+        (wrote ? `which one got SET_TIME is unknown; check both` : `nothing was written`)
     );
     this.name = 'StationChangedError';
     this.serialNumber = serialNumber;
@@ -342,7 +342,7 @@ async function quickSample(
     if (!next) break;
     check(next);
     last = next;
-    // A redo the computer's clock stepped during times nothing: keep the read before it.
+    // A redo the computer's clock stepped during times nothing: it is not kept.
     if (trip(next) >= 0 && trip(next) < trip(best)) best = next;
   }
   return best;

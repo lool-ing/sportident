@@ -2188,21 +2188,18 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
-  test('a pause at the reply, then a small step: no offset', async () => {
-    // 8 ms pass between the two clock reads at the reply; the computer's clock
-    // then steps back 16 ms during the unit check. Each alone is allowed.
-    const station = (nth: number, check: number) => {
+  test('two small steps, during the read and during its unit check: no offset', async () => {
+    // 8 ms each, within STEPPED_MS alone; 16 ms from the request on.
+    const station = (read: number, check: number) => {
       let ahead = 0; // the steady clock minus the computer's clock
-      let armed = false;
       const s = linkedStation(
-        (c, n) => (c === GET_SYS_VAL && n === check ? ((ahead += 16), 4 - 16) : 4),
-        (c, n) => ((armed ||= c === GET_TIME && n === nth), 4)
+        (c, n) =>
+          (c === GET_TIME && n === read) || (c === GET_SYS_VAL && n === check)
+            ? ((ahead -= 8), 4 + 8)
+            : 4,
+        () => 4
       );
-      const elapsed = () => {
-        if (armed) [armed, s.clock] = [false, s.clock + 8];
-        return s.clock + ahead;
-      };
-      return Object.assign(s, { options: { ...s.options, elapsed } });
+      return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + ahead } });
     };
     const get = station(0, 1);
     await assert.rejects(
