@@ -1719,6 +1719,16 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.equal(writes(transport), 1);
   });
 
+  test('expectSerial is read when the set is called', async () => {
+    // A set queued behind another: the caller's options may change meanwhile.
+    const transport = unit101();
+    const options: { expectSerial?: number } = { ...onTime, expectSerial: 102 };
+    const set = setCoupledStationTime(new SiMainStation(transport), SAT_PM, options);
+    options.expectSerial = 101;
+    await assert.rejects(set, StationChangedError);
+    assert.equal(writes(transport), 0);
+  });
+
   test('expectSerial: another unit gets nothing but the memory read', async () => {
     const transport = unit101();
     const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
