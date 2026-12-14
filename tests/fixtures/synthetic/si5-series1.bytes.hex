@@ -1,6 +1,7 @@
 # Synthetic: tests/fixtures/bench/si5-bench-001 with an invented SI-Card 5 of series 1,
-# number 23456 (5B A0). The station's detection (E5) carries series byte 00, block 0
-# carries 01 at offset 6, as series 1 cards do. Punches and times are the bench card's.
+# number 23456 (5B A0), and no card holder data. The station's detection (E5) carries
+# series byte 00, block 0 carries 01 at offset 6, as series 1 cards do. Punches and
+# times are the bench card's.
 # Format: directional transcript ('out <hex>' for sends, 'in <hex>' for receives), chronological.
 out FF 02 F0 01 4D 6D 0A 03
 in 02 F0 03 00 0A 4D 8D 28 03
@@ -10,7 +11,7 @@ in 00 00 FF 00 4E B5 00 24 FE 5C FF FF 19 99 05 1E 7F F8 85 0C 05 01 00 00 6B A0
 in 7F 00 0E 12 00 3C EC D1 03
 in 02 E5 06 00 0A 00 00 5B A0 0E EF 03
 out FF 02 B1 00 B1 00 03
-in 02 B1 82 00 0A AA 2E 00 01 5B A0 01 00 00 00 00 00 00 00 00 00 65 5B A0 51 B5 51 42 03 56 51 AB 28 02 15 00 07 00 88 51 F4 6E 51 A4 00 EE EE 00 EE EE 00 EE EE 00 00 EE EE 00 EE EE 00 EE EE 00
+in 02 B1 82 00 0A AA 00 00 00 5B A0 01 00 00 00 00 00 00 00 00 00 65 5B A0 51 B5 51 42 03 56 51 AB 28 02 15 00 07 00 88 51 F4 6E 51 A4 00 EE EE 00 EE EE 00 EE EE 00 00 EE EE 00 EE EE 00 EE EE 00
 in EE EE 00 EE EE 00 00 EE EE 00 EE EE 00 EE EE 00 EE EE 00 EE EE 00 00 EE EE 00 EE EE 00 EE EE 00 EE EE 00 EE EE 00 00 EE EE 00 EE EE 00 EE EE 00 EE EE 00 EE EE 00 00 EE EE 00 EE EE 00 EE EE 00
-in EE EE 00 EE EE EC 0C 03
+in EE EE 00 EE EE 11 F3 03
 out 06
