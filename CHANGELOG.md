@@ -25,7 +25,8 @@ simulated replies only.
 - `setCoupledStationTime(station, date, { expectSerial })` checks the unit
   before the first write: another serial number throws
   `StationChangedError` with `wrote: false`, nothing written. Later unit
-  checks find a swap too; `wrote` then says whether SET_TIME had gone out.
+  checks find a swap too, with `wrote: true`: a write was attempted, and a
+  unit may have taken it.
   A unit swapped out and back between two checks can go unnoticed.
 - Sets return `before`, the clock as read before the write, when it could
   be read and timed.
@@ -60,8 +61,9 @@ simulated replies only.
   longer makes `lool-station-clock --set` exit 2; a long read-back or an
   unconfirmed direct mode still does.
 - Clock calls, direct ones too, check the station code of every clock
-  reply against the first one (coupled calls: against the first memory
-  read). A correction answered by another code throws
+  reply matched to its request against the first one (coupled calls:
+  against the first memory read); a reply that comes after its timeout is
+  not checked. A correction answered by another code throws
   `ClockWriteUnknownError`, even when the read-back after it looks right.
   When a unit check after a write finds another unit, `StationChangedError`
   with `wrote: true` comes first, after either write.
