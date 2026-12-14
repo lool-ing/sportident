@@ -2486,6 +2486,35 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
     });
 
+    test('only now given: a step back at a SET_TIME reply withholds it, the correction too', async () => {
+      // `elapsed` is then `now`; the step falls inside the reading at the reply.
+      for (const nth of [0, 1]) {
+        let armed = false;
+        const s = linkedStation(
+          (c) => (c === SET_MS ? 4 : 125),
+          (c, n) => ((armed ||= c === SET_TIME && n === nth), 4),
+          beeped
+        );
+        const now = () => {
+          const at = s.clock;
+          if (armed) [armed, s.clock] = [false, s.clock - 120];
+          return at;
+        };
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          now,
+          sleep: noSleep,
+          signal: true,
+        });
+        assert.equal(t.beep, 'withheld', `SET_TIME ${nth}`);
+        assert.equal(signals(s.transport).length, 0, `SET_TIME ${nth}`);
+        assert.equal(writes(s.transport), nth + 1, `SET_TIME ${nth}`);
+        assert.deepEqual(s.transport.sent.at(-1), {
+          command: SET_MS,
+          parameters: [proto.P_MS_DIRECT],
+        });
+      }
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean } = { ...s.options, signal: false };
