@@ -154,8 +154,12 @@ const messageOf = (e: unknown): string => {
  */
 export class ClockWriteUnknownError extends Error {
   readonly readBack: StationTime | undefined;
+  /** The unit as a coupled set read it first; none for a direct set. */
+  readonly stationCode: number | undefined;
+  readonly serialNumber: number | undefined;
+  readonly mode: number | undefined;
   /** `readError`: why reading it back failed, for the message. */
-  constructor(cause: unknown, readBack: StationTime | undefined, readError?: unknown) {
+  constructor(cause: unknown, readBack: StationTime | undefined, readError?: unknown, unit?: Unit) {
     super(
       `the station did not confirm SET_TIME, so its clock may or may not be set ` +
         `(${messageOf(cause)}); ` +
@@ -166,7 +170,17 @@ export class ClockWriteUnknownError extends Error {
     );
     this.name = 'ClockWriteUnknownError';
     this.readBack = readBack;
+    this.stationCode = unit?.stationCode;
+    this.serialNumber = unit?.serialNumber;
+    this.mode = unit?.mode;
   }
+}
+
+/** A unit as a coupled call read it first. */
+interface Unit {
+  stationCode: number;
+  serialNumber: number;
+  mode: number;
 }
 
 /** SET_TIME was confirmed, so the clock is set, but reading it back failed:
@@ -175,7 +189,11 @@ export class ClockWriteUnknownError extends Error {
 export class ClockReadBackError extends Error {
   readonly written = true;
   readonly before: StationTime | undefined;
-  constructor(cause: unknown, before: StationTime | undefined) {
+  /** The unit as a coupled set read it first; none for a direct set. */
+  readonly stationCode: number | undefined;
+  readonly serialNumber: number | undefined;
+  readonly mode: number | undefined;
+  constructor(cause: unknown, before: StationTime | undefined, unit?: Unit) {
     super(
       `the station confirmed SET_TIME, but reading the clock back or checking the unit failed ` +
         `(${messageOf(cause)})`,
@@ -183,6 +201,9 @@ export class ClockReadBackError extends Error {
     );
     this.name = 'ClockReadBackError';
     this.before = before;
+    this.stationCode = unit?.stationCode;
+    this.serialNumber = unit?.serialNumber;
+    this.mode = unit?.mode;
   }
 }
 
@@ -196,7 +217,9 @@ export class StationChangedError extends Error {
   readonly found: number;
   /** SET_TIME was sent before the change was found. */
   readonly wrote: boolean;
-  constructor(serialNumber: number, found: number, wrote = true) {
+  /** The station code read first in the session. */
+  readonly stationCode: number | undefined;
+  constructor(serialNumber: number, found: number, wrote = true, stationCode?: number) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
         (wrote
@@ -207,6 +230,7 @@ export class StationChangedError extends Error {
     this.serialNumber = serialNumber;
     this.found = found;
     this.wrote = wrote;
+    this.stationCode = stationCode;
   }
 }
 
@@ -425,7 +449,7 @@ async function checkUnit(
   );
   const found = serialOf(frame);
   if (found !== undefined && found !== serialNumber)
-    throw new StationChangedError(serialNumber, found, wrote);
+    throw new StationChangedError(serialNumber, found, wrote, code);
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
@@ -507,7 +531,8 @@ async function writeTime(
   lead: number,
   clock: Clock,
   code?: number,
-  sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve()
+  sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve(),
+  unit?: Unit
 ): Promise<SetStationTimeResult> {
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
@@ -546,7 +571,7 @@ async function writeTime(
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
     verifiedRead().catch((e: unknown) => {
-      throw e instanceof StationChangedError ? e : new ClockReadBackError(e, before);
+      throw e instanceof StationChangedError ? e : new ClockReadBackError(e, before, unit);
     });
   // A write not confirmed: the station may have set its clock and lost the reply.
   const unknown = async (writeError: unknown): Promise<never> => {
@@ -556,7 +581,7 @@ async function writeTime(
       readError = e;
       return undefined;
     });
-    throw new ClockWriteUnknownError(writeError, back, readError);
+    throw new ClockWriteUnknownError(writeError, back, readError, unit);
   };
   // Last before the write: the memory read may have taken a late reply, and
   // a unit can change while the clock is read.
@@ -671,9 +696,10 @@ export async function setCoupledStationTime(
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
-      throw new StationChangedError(expectSerial, info.serialNumber, false);
+      throw new StationChangedError(expectSerial, info.serialNumber, false, code);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
-    return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };
+    const unit = { stationCode: code, ...info };
+    return { ...(await writeTime(send, lead, clock, code, sameUnit, unit)), ...info };
   });
 }
