@@ -403,6 +403,10 @@ async function quickSample(
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
   const check = (s: Sample) => {
+    // Any reply of another command, kept or not: a station adapter other than
+    // the multiplexer need not match replies by it.
+    if (s.frame.length > 0 && s.frame[0] !== proto.cmd.GET_TIME)
+      throw new Error(`a reply of another command to GET_TIME: ${hex(s.frame)}`);
     if (s.frame.length >= 4) {
       station ??= codeOf(s.frame);
       assertStation(station, codeOf(s.frame), 'GET_TIME');

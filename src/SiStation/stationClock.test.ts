@@ -3185,6 +3185,53 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
     });
 
+    test('a read-back with a reply of another command, kept or not: no SIGNAL', async () => {
+      // Read-back replies in turn: [command answered, ms]; the first write is
+      // on time, so only a quick, valid read-back would approve it.
+      for (const replies of [
+        [
+          [SET_TIME, 300],
+          [GET_TIME, 20],
+        ],
+        [
+          [GET_TIME, 300],
+          [SET_TIME, 310],
+          [SET_TIME, 320],
+          [SET_TIME, 330],
+        ],
+      ]) {
+        let clock = SAT_PM.getTime();
+        const sent: number[] = [];
+        const station: ISiStation = {
+          sendMessage(m) {
+            if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+            const { command, parameters: p } = m;
+            const nth = sent.filter((c) => c === command).length;
+            sent.push(command);
+            if (command === SET_MS) return Promise.resolve([[command, 3, 0x00, 0x1f, p[0]!]]);
+            if (command === GET_SYS_VAL)
+              return Promise.resolve([memoryOf(31, 101, p).slice(1, -3)]);
+            if (command === SIGNAL) return Promise.resolve([[command, 3, 0x00, 0x1f, p[0]!]]);
+            if (command === SET_TIME) return Promise.resolve([[command, 9, 0x00, 0x1f, ...p]]);
+            const [as, ms] = nth === 0 ? [GET_TIME, 4] : replies[nth - 1]!;
+            clock += ms!;
+            return Promise.resolve([[as!, 9, 0x00, 0x1f, ...date2arr(new Date(clock))]]);
+          },
+        };
+        await assert.rejects(
+          setCoupledStationTime(station, new Date(clock), {
+            ...fast,
+            now: () => clock,
+            signal: true,
+          }),
+          ClockReadBackError,
+          `${replies}`
+        );
+        assert.ok(!sent.includes(SIGNAL), `${replies}`);
+        assert.equal(sent.at(-1), SET_MS, `${replies}`);
+      }
+    });
+
     test('a signal that is no boolean throws before anything is sent', async () => {
       const s = lateStation();
       await assert.rejects(
