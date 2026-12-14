@@ -600,6 +600,9 @@ async function writeTime(
   );
   const back = await readBack();
   const error = back.offsetMs - lead;
+  // From the write until the read-back was approved: a step of the computer's
+  // clock in between, as in a redo not kept, would pass for the write's error.
+  const held = stopwatch(clock, start).stop().trip >= 0;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
   // way stays under CORRECT_ABOVE_MS (measured coupled: some 25 ms). A USB capture
@@ -607,6 +610,7 @@ async function writeTime(
   if (
     Math.abs(error) <= CORRECT_ABOVE_MS ||
     writeTrip < 0 ||
+    !held ||
     writeTrip > LONG_READ_MS ||
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs

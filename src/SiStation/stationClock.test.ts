@@ -2188,6 +2188,28 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
+  test('a step during a read-back redo not kept: no correction', async () => {
+    // The read-back takes 310 ms, its redo 140 ms with the computer's clock
+    // stepping 120 ms ahead, the next 40 ms: that one is kept.
+    let ahead = 0; // the steady clock minus the computer's clock
+    const legs = [0, 155, 10, 20];
+    const s = linkedStation(
+      (c, n) => {
+        if (c === SET_MS) return 4;
+        if (c === SET_TIME) return 125;
+        if (c !== GET_TIME) return 4;
+        if (n === 2) return ((ahead -= 120), 10 + 120);
+        return legs[n] ?? 4;
+      },
+      (c, n) => (c === GET_TIME ? (legs[n] ?? 4) : 4)
+    );
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+      ...s.options,
+      elapsed: () => s.clock + ahead,
+    });
+    assert.equal(s.ahead.length, 1);
+  });
+
   test('two small steps, during the read and during its unit check: no offset', async () => {
     // 8 ms each, within STEPPED_MS alone; 16 ms from the request on.
     const station = (read: number, check: number) => {
