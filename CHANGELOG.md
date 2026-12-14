@@ -23,11 +23,15 @@ replies only.
   mode byte); `StationMode` is exported.
 - `setCoupledStationTime(station, date, { expectSerial })` checks the unit
   before the first write: another serial number throws
-  `StationChangedError` with `wrote: false`, nothing written. A unit
-  swapped in after that check is found at the next one and throws with
-  `wrote: true`: check the clocks of both units. Simulated only.
+  `StationChangedError` with `wrote: false`, nothing written. Later unit
+  checks find a swap too; `wrote` then says whether SET_TIME had gone out.
+  A unit swapped out and back between two checks can go unnoticed.
+  Simulated only.
 - Sets return `before`, the clock as read before the write, when it could
   be read and timed.
+- `elapsed` option on the clock calls: a clock that never steps, to time
+  round trips (default `performance.now`). Who passes their own `now`
+  should pass `elapsed` too; with `now` alone, steps are not surely seen.
 - `offsetMin` on all four clock calls keeps a station at UTC plus a fixed
   offset, so a competition keeps it across a summer time switch. Simulated
   only.
@@ -51,15 +55,19 @@ replies only.
   when the read-back is more than 30 ms off and the round trips can explain
   it. A first write the station never confirms throws
   `ClockWriteUnknownError`. A correction it does not confirm no longer
-  throws: the set returns the read-back after it, so check `offsetMs` and
-  `uncertaintyMs`.
-- A set writes only after reads that all worked. Coupled calls check the
+  throws when the read-back and unit check after it pass: the set returns
+  that read-back, and `lool-station-clock --set` exits 0 where 0.2.0 exited
+  2, so check `offsetMs` and `uncertaintyMs`.
+- A set writes only after reads that all worked. Coupled calls read the
+  unit's memory first: only that read is retried, and only it reports
+  `CoupledStationAsleepError`. Each clock read is sent once; one that fails
+  before the write stops the set, nothing written. Coupled calls check the
   unit's serial number and code before the write, after each read-back and
   after a get's read.
-- Round trips are also timed on a clock that never steps. A read during
-  which the computer's clock stepped, until it was approved, gives no
-  offset; a pause of the process between reading the two clocks counts as
-  a step. A correction is sent only if no step was seen since the first
+- Round trips are also timed on a clock that never steps (`elapsed`). A
+  read during which the computer's clock stepped, until it was approved,
+  gives no offset; a pause of the process between reading the two clocks
+  counts as a step. A correction is sent only if no step was seen since the first
   write. No time past 2099 is sent.
 - Direct sets: when the USB reply time varies between the two SET_TIMEs,
   the correction can leave the station further off; the result says by
@@ -75,8 +83,8 @@ replies only.
   with series byte 1 now also decode without the 100000 prefix. Earlier
   versions could give such a card as 100000 + its number, for example
   116698 for 16698: in a direct read in 0.1.0, from `decodeRawPages`, and
-  in backup records. Decode stored raw pages and backup records again from
-  their raw bytes.
+  in backup and autosend records. Decode stored raw pages, backup records
+  and autosend frames again from their raw bytes.
 
 ### Security
 
