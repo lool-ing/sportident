@@ -111,6 +111,9 @@ export {
 } from './SiStation/readBackup.ts';
 export type { BackupRecord, CoupledOutcome, CoupledReadOptions } from './SiStation/readBackup.ts';
 
+// --- Station signal (SIGNAL, direct or coupled) --------------------
+export { signal, signalCoupled } from './SiStation/stationSignal.ts';
+
 // --- Station clock (GET_TIME / SET_TIME, direct or coupled) --------------------
 export {
   ClockReadBackError,
