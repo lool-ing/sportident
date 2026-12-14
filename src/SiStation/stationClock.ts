@@ -563,7 +563,8 @@ async function writeOnce(
  * code) right before the first write, and after each read-back, failed or
  * not, before a correction is written and before the result is returned.
  * Anything thrown before the first write means nothing was written;
- * `sure` says every SET_TIME sent was confirmed, and timed with no clock step. `lead` is the time to set
+ * `sure` says every SET_TIME sent was confirmed, with no step of the computer's
+ * clock from its start until its read-back was approved. `lead` is the time to set
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read checks the station
  * before anything is written, and times the link (the time in it need not be
@@ -660,18 +661,21 @@ async function writeTime(
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
-    return { time: withBefore(back), sure: writeTrip >= 0 };
+    return { time: withBefore(back), sure: writeTrip >= 0 && held };
   // The first write was confirmed, so a correction not confirmed (or not sent,
   // past 2099) leaves the clock set, and the read-back says how well; one
   // another unit confirmed does not.
-  const fixTrip = await writeOnce(send, lead + ahead - error, clock, station).catch(
+  const fixStart = reading(clock);
+  const fixTrip = await writeOnce(send, lead + ahead - error, clock, station, fixStart).catch(
     (e: unknown) => {
       if (e instanceof OtherStationError) return unknown(e);
       // Not sent at all (past 2099) is no write left unconfirmed.
       return e instanceof NotSentError ? 0 : -1;
     }
   );
-  return { time: withBefore(await readBack()), sure: fixTrip >= 0 };
+  const final = await readBack();
+  const fixHeld = stopwatch(clock, fixStart).stop().trip >= 0;
+  return { time: withBefore(final), sure: fixTrip >= 0 && fixHeld };
 }
 
 /** Read the clock of the station in the USB port. */

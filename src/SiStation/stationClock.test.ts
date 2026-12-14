@@ -2625,7 +2625,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       // The pause falls in the reading that starts a write, the step in the one at its reply.
       for (const [pauseAfter, stepAt, written] of [
         [[GET_SYS_VAL, 1, 0], [SET_TIME, 0], 1],
-        [[GET_SYS_VAL, 2, 1], [SET_TIME, 1], 2],
+        [[GET_SYS_VAL, 2, 2], [SET_TIME, 1], 2],
       ] as const) {
         const s = pauseThenStep([...pauseAfter], [...stepAt]);
         const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
@@ -2635,6 +2635,44 @@ describe('station clock, contact, late replies and timing around the write', () 
         assert.equal(t.beep, 'withheld', `SET_TIME ${stepAt[1]}`);
         assert.equal(signals(s.transport).length, 0, `SET_TIME ${stepAt[1]}`);
         assert.equal(writes(s.transport), written, `SET_TIME ${stepAt[1]}`);
+      }
+    });
+
+    test('none after a step during a read-back redo not kept, after the correction too', async () => {
+      // Read-back `slow` takes 310 ms, its redo 140 ms with the computer's clock
+      // stepping 120 ms ahead, the next 40 ms: that one is kept.
+      const station = (slow: number) => {
+        let ahead = 0; // the steady clock minus the computer's clock
+        const legs: Record<number, number> = { [slow]: 155, [slow + 2]: 20 };
+        const s = linkedStation(
+          (c, n) => {
+            if (c === SET_MS) return 4;
+            if (c === SET_TIME) return 125;
+            if (c !== GET_TIME) return 4;
+            if (n === slow + 1) return ((ahead -= 120), 10 + 120);
+            return legs[n] ?? 4;
+          },
+          (c, n) => (c === GET_TIME ? (legs[n] ?? 4) : 4),
+          beeped
+        );
+        return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + ahead } });
+      };
+      for (const [slow, written] of [
+        [1, 1],
+        [2, 2],
+      ] as const) {
+        const s = station(slow);
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: true,
+        });
+        assert.equal(t.beep, 'withheld', `read-back ${slow}`);
+        assert.equal(signals(s.transport).length, 0, `read-back ${slow}`);
+        assert.equal(writes(s.transport), written, `read-back ${slow}`);
+        assert.deepEqual(s.transport.sent.at(-1), {
+          command: SET_MS,
+          parameters: [proto.P_MS_DIRECT],
+        });
       }
     });
 
