@@ -146,7 +146,7 @@ Other entry points, all exported from the package root:
   read-back more than 30 ms off is corrected once, with a second write,
   when the write and the read were quick and their round trips can
   explain the error, and no step of the computer's clock was seen from the
-  write until the read-back was approved; a correction not confirmed
+  write until the correction is sent; a correction not confirmed
   returns its read-back, as
   the first write was. Each write's time is checked before it is sent: a
   first one past 2099 throws a `RangeError`, a correction past it is not

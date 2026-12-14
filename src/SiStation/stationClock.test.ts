@@ -2362,20 +2362,60 @@ describe('station clock, contact, late replies and timing around the write', () 
   });
 
   test('the read-back is approved on one reading of the clocks, within its error handling', async () => {
-    // The computer's clock fails on its second read after the read-back's unit check.
-    let calls = -1;
-    const s = linkedStation(
-      () => 4,
-      (c, n) => ((calls = c === GET_SYS_VAL && n === 2 ? 0 : calls), 4)
+    // Counts the calls of the computer's clock after the read-back's unit check.
+    const station = (fail: boolean) => {
+      let calls = -1;
+      const s = linkedStation(
+        () => 4,
+        (c, n) => ((calls = c === GET_SYS_VAL && n === 2 ? 0 : calls), 4)
+      );
+      const now = () => {
+        if (calls >= 0) calls++;
+        if (fail && calls === 1) throw new Error('clock failed');
+        return s.clock;
+      };
+      const options = { ...s.options, now, elapsed: () => s.clock };
+      return Object.assign(s, { options, calls: () => calls });
+    };
+    // No correction is due: one reading approves the read-back, and no other follows.
+    const one = station(false);
+    await setCoupledStationTime(new SiMainStation(one.transport), new Date(one.clock), one.options);
+    assert.equal(one.calls(), 1);
+    // That reading fails: the write was confirmed all the same.
+    const failed = station(true);
+    await assert.rejects(
+      setCoupledStationTime(
+        new SiMainStation(failed.transport),
+        new Date(failed.clock),
+        failed.options
+      ),
+      ClockReadBackError
     );
+  });
+
+  test('small steps in a row, before and after the reply kept: no correction', async () => {
+    // 9 ms ahead in the gap between the write's reply and the read-back's request,
+    // 9 ms more during the unit check: within STEPPED_MS each, 18 ms in all.
+    let ahead = 0; // the steady clock minus the computer's clock
+    let nows = -1;
+    const s = linkedStation(
+      (c, n) => {
+        if (c === SET_MS) return 4;
+        if (c === SET_TIME) return 125;
+        if (c === GET_SYS_VAL && n === 2) return ((ahead -= 9), 4 + 9);
+        return 4;
+      },
+      (c, n) => ((nows = c === SET_TIME && n === 0 ? 0 : nows), 4)
+    );
+    // The write's reply reading is the first call after it; the read-back's request, the second.
     const now = () => {
-      if (calls >= 0 && ++calls === 2) throw new Error('clock failed');
+      if (nows >= 0 && ++nows === 2) [nows, s.clock, ahead] = [-1, s.clock + 9, ahead - 9];
       return s.clock;
     };
     await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
       ...s.options,
       now,
-      elapsed: () => s.clock,
+      elapsed: () => s.clock + ahead,
     });
     assert.equal(s.ahead.length, 1);
   });
