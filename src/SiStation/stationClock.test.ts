@@ -2010,6 +2010,20 @@ describe('station clock, contact, late replies and timing around the write', () 
       await assert.rejects(getCoupledStationTime(swapped.station, options), StationChangedError);
       assert.equal(swapped.sent.at(-1), SET_MS);
     });
+
+    test('signalCoupled: a cut 128-byte reply to the unit check gets no SIGNAL', async () => {
+      // The 4-byte check gets the first 9 bytes of a 128-byte reply from unit
+      // 101, its length byte and all; unit 102 is on the reader.
+      let reads = 0;
+      const { station, sent } = loose(
+        () => 101,
+        (c, p, f) =>
+          c === GET_SYS_VAL && reads++ > 0 ? memoryOf(31, 101, [0x00, 0x80]).slice(1, 10) : f
+      );
+      await assert.rejects(signalCoupled(station, 1, { ...fast, expectSerial: 101 }), /4 bytes/);
+      assert.ok(!sent.includes(proto.cmd.SIGNAL));
+      assert.equal(sent.at(-1), SET_MS);
+    });
   });
 
   test('a malformed clock reply before the write stops the set', async () => {

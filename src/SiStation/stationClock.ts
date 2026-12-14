@@ -537,7 +537,12 @@ export async function checkUnit(
   if (found !== undefined && found !== serialNumber)
     throw new StationChangedError(serialNumber, found, wrote, code, codeOf(frame));
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
-  if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
+  if (
+    frame[0] !== proto.cmd.GET_SYS_VAL ||
+    frame[1] !== 3 + 4 ||
+    frame.length !== 5 + 4 ||
+    found === undefined
+  )
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
 }
 
