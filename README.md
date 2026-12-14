@@ -126,7 +126,10 @@ Other entry points, all exported from the package root:
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
   with `before`, its `cause` the reason): the clock is set. Any other
   error from a set, `ReaderModeUnknownError` aside and
-  `StationChangedError` with `wrote` too, means nothing was written. A set
+  `StationChangedError` with `wrote` too, means nothing was written.
+  `setCoupledStationTime(station, date, { expectSerial })` checks the unit
+  first: another serial number on the reader throws `StationChangedError`
+  with `wrote: false`, before the clock is read or set. A set
   reads the clock first, each read sent once: a read that fails or brings
   no time, or `CoupledStationAsleepError` before it, stops the set before
   the write. The time is sent ahead by half that read's round trip,
