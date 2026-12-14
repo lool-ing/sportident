@@ -97,20 +97,23 @@ Other entry points, all exported from the package root:
   (128 bytes) cannot pass for it. A unit put on between the last check and
   the write can still get it, and one swapped back in time goes unseen. A
   station keeps wall-clock time, read and set as this computer's local
-  time; pass `{ offsetMin: 120 }` to any of the four to use UTC + 120 min (CEST)
-  instead, so a competition on one fixed offset keeps it across a summer
+  time; pass `{ offsetMin: 120 }` to any of the four to use UTC + 120 min
+  (CEST) instead, so a competition on one fixed offset keeps it across a summer
   time switch. Both return the station's
   time and its offset from the computer when the reply arrived (stations
   read their clock as they answer), good to ± the round trip; a set reads
   it back, and returns the clock as read before the write as `before`
   (none when it cannot be decoded or timed, such as a clock never set).
   Each round trip is also timed on a clock that never steps: a read the
-  computer's clock stepped during gives no offset, so a get throws, and so
-  does a set's read-back, with `ClockReadBackError`.
-  Tried on a BSM8 and a BSF9 before the read-back correction below; the
-  correction, `serialNumber`, `mode`, `before`, `offsetMin`, the code and
-  serial number checks, the 4-byte check, and SET_TIME and the reads
-  before it sent once are not yet tried on hardware. A coupled call
+  computer's clock stepped during, or before its unit check was done,
+  gives no offset, so a get throws, and so does a set's read-back, with
+  `ClockReadBackError`. Tried on hardware: coupled gets and sets of a BSF9
+  through a BSM8 and a BSM7, and direct sets of both, corrections
+  included; an asleep coupled unit got no write. `offsetMin` and the paths
+  for a swapped unit or a lost reply are tried against simulated replies
+  only. On the BSM8 and BSM7 in the USB port, the SET_TIME reply took
+  30-200 ms and varied between writes, so a correction can leave such a
+  station further off; the result says by how much. A coupled call
   (this one or `readCoupledBackupMemory`) that cannot confirm the
   reader's direct mode afterwards throws `ReaderModeUnknownError`: its
   `operation` holds the result (the clock may be set) or the error, its
