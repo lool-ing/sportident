@@ -195,7 +195,8 @@ describe('station signal', () => {
   });
 
   test('a NAK to the clock read: only the clock read is sent again, then one SIGNAL', async () => {
-    // As recorded through a BSM8: GET_TIME refused once, then answered.
+    // As seen through a BSM8: GET_TIME refused once, then answered (the
+    // replies here are built, not the recorded bytes).
     let reads = 0;
     const transport = new FakeTransport((command, parameters) => {
       if (command === proto.cmd.SET_MS) return frame(command, [0x00, 0x6b, parameters[0]!]);
@@ -207,7 +208,10 @@ describe('station signal', () => {
         return [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x03, 0xf6, 0x6d, 0x03];
       return undefined;
     });
+    const started = performance.now();
     await signalCoupled(new SiMainStation(transport), 3, fast);
+    // Sent again on the NAK, not after waiting out the attempt (some 200 ms).
+    assert.ok(performance.now() - started < 100, 'the NAK was not acted on');
     const { SET_MS, GET_TIME, SIGNAL } = proto.cmd;
     assert.deepEqual(commands(transport), [SET_MS, GET_TIME, GET_TIME, SIGNAL, SET_MS]);
   });
