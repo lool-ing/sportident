@@ -621,7 +621,9 @@ function linkedStation(
   to: (command: number, nth: number) => number,
   back: (command: number, nth: number) => number,
   /** Another reply to command `nth`; a SET_TIME answered so is not applied. */
-  other: (command: number, nth: number, parameters: number[]) => Reply = () => undefined
+  other: (command: number, nth: number, parameters: number[]) => Reply = () => undefined,
+  /** The code in its clock replies. */
+  code = 0x1f
 ) {
   /** `ahead`: each SET_TIME's time minus the computer's clock as it was sent. */
   const s = { clock: SAT_PM.getTime(), truth: 0, ahead: [] as number[] };
@@ -635,9 +637,9 @@ function linkedStation(
       // answered as `other` says
     } else if (command === proto.cmd.SET_TIME) {
       s.truth = written() - s.clock;
-      reply = timeReply(command, parameters);
+      reply = frame(command, [0x00, code, ...parameters]);
     } else if (command === proto.cmd.GET_TIME)
-      reply = timeReply(command, date2arr(new Date(s.clock + s.truth)));
+      reply = frame(command, [0x00, code, ...date2arr(new Date(s.clock + s.truth))]);
     s.clock += back(command, nth);
     return reply;
   });
@@ -2719,6 +2721,13 @@ describe('station clock, contact, late replies and timing around the write', () 
           0,
           CoupledStationAsleepError,
         ],
+        [
+          // As seen through a BSM7: each memory read refused, six NAKs in all.
+          'asleep, refused',
+          () => lateStation((c, nth, p) => (c === GET_SYS_VAL ? 'nak' : beeped(c, nth, p))),
+          0,
+          CoupledStationAsleepError,
+        ],
       ];
       for (const [name, make, written, error] of cases) {
         const s = make();
@@ -2987,9 +2996,67 @@ describe('station clock, contact, late replies and timing around the write', () 
       assert.deepEqual([signals(s.transport).length, writes(s.transport)], [1, 1]);
     });
 
+    test('as a BSF9 was set through a BSM7: one F9 01 between the last unit check and F0 4D', async () => {
+      // Serial number 589859, code 107; the 4-byte unit check answered as recorded.
+      const recorded = [
+        0x02, 0x83, 0x07, 0x00, 0x6b, 0x00, 0x00, 0x09, 0x00, 0x23, 0xb3, 0x01, 0x03,
+      ];
+      const s = linkedStation(
+        (c) => (c === SET_MS ? 4 : 125),
+        () => 4,
+        (c, _nth, p) => {
+          if (c === GET_SYS_VAL) return p[1] === 0x04 ? recorded : memoryOf(0x6b, 589859, p);
+          return c === SIGNAL ? frame(SIGNAL, [0x00, 0x6b, p[0]!]) : undefined;
+        },
+        0x6b
+      );
+      const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+        ...s.options,
+        expectSerial: 589859,
+        signal: true,
+      });
+      assert.deepEqual([t.serialNumber, t.stationCode, t.beep], [589859, 107, 'confirmed']);
+      // As recorded, F0 53 to F0 4D, with one F9 01 put in before F0 4D.
+      assert.deepEqual(steps(s.transport), [
+        proto.P_MS_REMOTE,
+        GET_SYS_VAL,
+        GET_TIME,
+        GET_SYS_VAL,
+        SET_TIME,
+        GET_TIME,
+        GET_SYS_VAL,
+        SET_TIME,
+        GET_TIME,
+        GET_SYS_VAL,
+        SIGNAL,
+        proto.P_MS_DIRECT,
+      ]);
+      assert.deepEqual(signals(s.transport)[0]!.parameters, [1]);
+    });
+
+    test('none when expectSerial finds another unit: nothing written', async () => {
+      const s = lateStation();
+      await assert.rejects(
+        setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          expectSerial: 589859,
+          signal: true,
+        }),
+        StationChangedError
+      );
+      assert.deepEqual([signals(s.transport).length, writes(s.transport)], [0, 0]);
+      assert.deepEqual(s.transport.sent.at(-1), {
+        command: SET_MS,
+        parameters: [proto.P_MS_DIRECT],
+      });
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
-      const options: { signal?: boolean } = { ...s.options, signal: false };
+      const options: { signal?: boolean } = {
+        ...s.options,
+        signal: false,
+      };
       const set = setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), options);
       options.signal = true;
       assert.equal((await set).beep, undefined);
