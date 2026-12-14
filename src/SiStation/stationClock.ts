@@ -15,7 +15,7 @@ import { arr2date, date2arr, SI_TIME_CUTOFF } from '../siProtocol.ts';
 import { STATION_CONFIG_OFFSETS } from './BaseSiStation.ts';
 import type { ISiStation } from './ISiStation.ts';
 import {
-  assertMode,
+  direct,
   oneAtATime,
   withCoupledStation,
   type CoupledReadOptions,
@@ -48,6 +48,18 @@ export interface CoupledStationTime extends StationTime {
   /** The station's mode byte, raw: a `StationMode` value (Control, Clear, …)
    * or another one. */
   mode: number;
+}
+
+/** A coupled set's result; `beep` only when `signal` was asked for. */
+export interface CoupledSetResult extends CoupledStationTime, SetStationTimeResult {
+  /** The confirmation beep: `confirmed`, the station answered SIGNAL;
+   * `unconfirmed`, SIGNAL went out without a valid answer, so it may have
+   * beeped, or another unit did; `withheld`, none was sent, as a SET_TIME
+   * (the correction) was not confirmed, or the computer's clock stepped, or a
+   * reading of it failed or gave no number, from a write until its read-back
+   * was approved, or the result is past `signalWithinMs`. The clock result
+   * stands either way. */
+  beep?: 'confirmed' | 'unconfirmed' | 'withheld';
 }
 
 /** A set's result: the clock read back after the write, and before it. */
@@ -106,10 +118,13 @@ interface Reading {
 }
 
 const reading = (clock: Clock): Reading => {
+  const last = clock.last;
+  // A step until read: a reading that throws leaves the clocks unknown.
+  if (last) clock.last = { ...last, steps: last.steps + 1 };
   const lo = clock.elapsed();
   const at = clock.now();
-  const r = { at, lo, hi: clock.elapsed(), steps: clock.last?.steps ?? 0 };
-  if (r.hi < r.lo || (clock.last && span(clock.last, r) < 0)) r.steps++;
+  const r = { at, lo, hi: clock.elapsed(), steps: last?.steps ?? 0 };
+  if (r.hi < r.lo || (last ? span(last, r) : span(r, r)) < 0) r.steps++;
   clock.last = r;
   return r;
 };
@@ -120,8 +135,10 @@ function span(a: Reading, b: Reading): number {
   const wall = b.at - a.at;
   const least = b.lo - a.hi;
   const most = b.hi - a.lo;
-  // Each reading on its own: its steady clock gone back (`elapsed` is `now`) is a step.
+  // Each reading on its own: its steady clock gone back (`elapsed` is `now`),
+  // or a clock read that is no number, is a step.
   if (a.hi < a.lo || b.hi < b.lo) return -1;
+  if (![a.at, a.lo, a.hi, b.at, b.lo, b.hi].every(Number.isFinite)) return -1;
   return least < 0 || wall - least > STEPPED_MS || most - wall > STEPPED_MS ? -1 : most;
 }
 
@@ -146,6 +163,17 @@ export type CoupledSetOptions = CoupledClockOptions & {
   /** The serial number of the unit to set, from an earlier read: another unit
    * on the reader throws StationChangedError (wrote: false) before any write. */
   expectSerial?: number;
+  /** Make the station beep once (SIGNAL, count 1) at the end of a set that
+   * worked, in the same session: after the last read-back and unit check,
+   * and only when every SET_TIME was confirmed, with no step of the
+   * computer's clock while it went. Default false; anything but a boolean
+   * throws a TypeError before anything is sent. */
+  signal?: boolean;
+  /** With `signal`, beep only when `abs(offsetMs) + uncertaintyMs` is at most
+   * this, the limit that makes the time good: one decision for beep and time
+   * status. Without it the beep does not judge the offset. Anything but a
+   * finite number of ms, 0 or more, throws a RangeError, with `signal` or not. */
+  signalWithinMs?: number;
 };
 
 /** An error's message; a value a transport rejected with may not even convert. */
@@ -288,14 +316,20 @@ const MAX_AHEAD_MS = 75;
  * station's reply takes some 25 ms back, as measured through a BSM8. */
 const CORRECT_ABOVE_MS = 30;
 
-/** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
-const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1] === 9;
+/** A reply to `command`, GET_TIME or SET_TIME: [cmd, 9, CN1, CN0, 7 time
+ * bytes], no more. The command too: a station adapter other than the
+ * multiplexer need not match replies by it. */
+const isTimeReply = (frame: number[], command: number): boolean =>
+  frame[0] === command && frame.length === 11 && frame[1] === 9;
 
 /** The code number (CN1 CN0) a reply comes from. */
 const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
 
 /** A reply from another code number than the station's. */
 class OtherStationError extends Error {}
+
+/** A reply to another command than the one sent. */
+class OtherCommandError extends Error {}
 
 /** Throws unless station `code` answered `command`: a station swapped on the
  * reader must not get the write, nor lend its clock to another's serial
@@ -372,11 +406,15 @@ async function quickSample(
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
   const check = (s: Sample) => {
+    // Any reply of another command, kept or not: a station adapter other than
+    // the multiplexer need not match replies by it.
+    if (s.frame.length > 0 && s.frame[0] !== proto.cmd.GET_TIME)
+      throw new OtherCommandError(`a reply of another command to GET_TIME: ${hex(s.frame)}`);
     if (s.frame.length >= 4) {
       station ??= codeOf(s.frame);
       assertStation(station, codeOf(s.frame), 'GET_TIME');
     }
-    if (strict && !isTimeReply(s.frame))
+    if (strict && !isTimeReply(s.frame, proto.cmd.GET_TIME))
       throw new Error(`station sent no valid time: ${hex(s.frame)}`);
   };
   check(best);
@@ -426,7 +464,7 @@ function fromStation(bytes: number[], offsetMin: number): Date | undefined {
 function decode({ frame, receivedAt, trip }: Sample, offsetMin: number | undefined): StationTime {
   // Not a measurement: the offset is not good to ± the round trip.
   if (trip < 0) throw new Error(`the computer's clock stepped during the read: no offset to show`);
-  const bytes = isTimeReply(frame) ? frame.slice(4) : [];
+  const bytes = isTimeReply(frame, proto.cmd.GET_TIME) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
   let time = !halfDayOk
@@ -466,7 +504,7 @@ function serialOf(frame: number[]): number | undefined {
 /** Code, serial number and mode, from the first 128 bytes of the station's
  * memory. The reply: CN1 CN0, the address, then the bytes. First in a coupled
  * session, so a station that never answers is reported asleep. */
-async function readInfo(
+export async function readInfo(
   send: CoupledSend
 ): Promise<{ code: number; serialNumber: number; mode: number }> {
   const [frame = []] = await send(
@@ -485,7 +523,7 @@ async function readInfo(
  * once, so neither can a late reply to a first try. Another serial number or
  * code throws even from a reply too short to use. `wrote`: as in
  * StationChangedError. */
-async function checkUnit(
+export async function checkUnit(
   send: CoupledSend,
   { code, serialNumber }: { code: number; serialNumber: number },
   wrote: boolean
@@ -495,12 +533,43 @@ async function checkUnit(
     false,
     true
   );
+  // Another command's reply first: its bytes are no serial number.
+  if (frame.length > 0 && frame[0] !== proto.cmd.GET_SYS_VAL)
+    throw new OtherCommandError(`a reply of another command to GET_SYS_VAL: ${hex(frame)}`);
   const found = serialOf(frame);
   if (found !== undefined && found !== serialNumber)
     throw new StationChangedError(serialNumber, found, wrote, code, codeOf(frame));
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
-  if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
+  if (
+    frame[0] !== proto.cmd.GET_SYS_VAL ||
+    frame[1] !== 3 + 4 ||
+    frame.length !== 5 + 4 ||
+    found === undefined
+  )
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
+}
+
+/** SIGNAL (see stationSignal.ts), once, and its reply [F9, 03, CN1, CN0,
+ * count], from station `code` when given. Not retried: each attempt the
+ * station gets beeps. */
+export async function beep(send: CoupledSend, count: number, code?: number): Promise<void> {
+  const [reply = []] = await send(
+    { command: proto.cmd.SIGNAL, parameters: [count] },
+    false,
+    true
+  ).catch((e: unknown) => {
+    throw new Error(`no reply to SIGNAL, though the station may have beeped`, { cause: e });
+  });
+  if (reply[0] !== proto.cmd.SIGNAL || reply.length !== 5 || reply[1] !== 3 || reply[4] !== count)
+    throw new Error(
+      `the SIGNAL reply does not carry the count ${count}, though the station may have ` +
+        `beeped: ${hex(reply)}`
+    );
+  // A station put on the reader after the clock read: its beep is not this one's.
+  if (code !== undefined && codeOf(reply) !== code)
+    throw new Error(
+      `station ${codeOf(reply)} answered SIGNAL, not station ${code}: was it swapped?`
+    );
 }
 
 /** The clock, from the quickest of up to 4 reads (see quickSample); `held`
@@ -561,7 +630,8 @@ async function writeOnce(
   const [reply = []] = await send({ command: proto.cmd.SET_TIME, parameters }, false, true);
   // The code first: a reply of any length from another unit means it took the write.
   if (reply.length >= 4) assertStation(code, codeOf(reply), 'SET_TIME');
-  if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
+  if (!isTimeReply(reply, proto.cmd.SET_TIME))
+    throw new Error(`no 9-byte SET_TIME reply: ${hex(reply)}`);
   return watch.stop().trip;
 }
 
@@ -570,7 +640,9 @@ async function writeOnce(
  * unit (StationChangedError for another serial number, an error for another
  * code) right before the first write, and after each read-back, failed or
  * not, before a correction is written and before the result is returned.
- * Anything thrown before the first write means nothing was written. `lead` is the time to set
+ * Anything thrown before the first write means nothing was written;
+ * `sure` says every SET_TIME sent was confirmed, with no step of the computer's
+ * clock from its start until its read-back was approved. `lead` is the time to set
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read checks the station
  * before anything is written, and times the link (the time in it need not be
@@ -587,11 +659,12 @@ async function writeTime(
   code?: number,
   sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve(),
   unit?: Unit
-): Promise<SetStationTimeResult> {
+): Promise<{ time: SetStationTimeResult; sure: boolean }> {
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
   const first = await quickSample(send, clock, code, true);
-  if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
+  if (!isTimeReply(first.frame, proto.cmd.GET_TIME))
+    throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   const station = codeOf(first.frame);
   let before: StationTime | undefined;
   try {
@@ -678,26 +751,20 @@ async function writeTime(
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
-    return withBefore(back);
+    return { time: withBefore(back), sure: writeTrip >= 0 && steady };
   // The first write was confirmed, so a correction not confirmed (or not sent:
   // past 2099, or a step since the read-back) leaves the clock set, and the
   // read-back says how well; one another unit confirmed does not.
-  await writeOnce(send, lead + ahead - error, clock, station, undefined, end).catch((e: unknown) =>
-    e instanceof OtherStationError ? unknown(e) : undefined
+  const fixTrip = await writeOnce(send, lead + ahead - error, clock, station, undefined, end).catch(
+    (e: unknown) => {
+      if (e instanceof OtherStationError) return unknown(e);
+      // Not sent past 2099 is no write left unsure; not sent for a step is.
+      return e instanceof NotSentError ? 0 : -1;
+    }
   );
-  return withBefore((await readBack()).t);
-}
-
-/** Sends to the station in the USB port, after claiming direct mode (as
- * readCards does) so the answer cannot come from a coupled station. Callers
- * run inside oneAtATime, so no coupled operation switches the mode between. */
-export async function direct(station: ISiStation): Promise<CoupledSend> {
-  const [reply] = await station.sendMessage({
-    command: proto.cmd.SET_MS,
-    parameters: [proto.P_MS_DIRECT],
-  });
-  assertMode(reply, proto.P_MS_DIRECT);
-  return (message) => station.sendMessage(typeof message === 'function' ? message() : message);
+  // Steady from the first read-back's approval: the correction's whole window.
+  const final = await readBack(end);
+  return { time: withBefore(final.t), sure: fixTrip >= 0 && final.steady };
 }
 
 /** Read the clock of the station in the USB port. */
@@ -725,7 +792,10 @@ export async function setStationTime(
 ): Promise<SetStationTimeResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
-  return oneAtATime(station, async () => writeTime(await direct(station), lead, clock));
+  return oneAtATime(
+    station,
+    async () => (await writeTime(await direct(station), lead, clock)).time
+  );
 }
 
 /** Read the clock, serial number and mode of a station coupled on top of the
@@ -740,17 +810,20 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const s = await quickSample(send, clock, code);
+    let s: Sample | undefined;
     let t: StationTime | undefined;
     let error: unknown = new Error(SETTLED);
     try {
+      s = await quickSample(send, clock, code);
       t = decode(s, clock.offsetMin);
     } catch (e) {
+      // A reply of another command gave no time, as one that does not decode.
+      if (s === undefined && !(e instanceof OtherCommandError)) throw e;
       error = e;
     }
     // Checked also when the clock gave nothing: the error names the unit.
     await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
-    if (t !== undefined && s.held()) return { ...t, ...info };
+    if (t !== undefined && s?.held()) return { ...t, ...info };
     throw new ClockUnreadableError(error, { stationCode: code, ...info });
   });
 }
@@ -760,16 +833,20 @@ export async function getCoupledStationTime(
  * asleep station (CoupledStationAsleepError) gets no write; a write never
  * confirmed after that throws ClockWriteUnknownError. Reads serial number and
  * code again after each read-back: another serial number throws
- * StationChangedError, another code fails the call. Like
+ * StationChangedError, another code fails the call. With `signal`, then
+ * makes the station beep once (see CoupledSetResult.beep). Like
  * getCoupledStationTime otherwise. */
 export async function setCoupledStationTime(
   station: ISiStation,
   date: Date,
   options: CoupledSetOptions = {}
-): Promise<CoupledStationTime & SetStationTimeResult> {
+): Promise<CoupledSetResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
-  const { expectSerial } = options;
+  const { expectSerial, signal = false, signalWithinMs } = options;
+  if (typeof signal !== 'boolean') throw new TypeError('signal is true or false');
+  if (signalWithinMs !== undefined && !(Number.isFinite(signalWithinMs) && signalWithinMs >= 0))
+    throw new RangeError('signalWithinMs is a limit: a finite number of ms, 0 or more');
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
@@ -777,6 +854,20 @@ export async function setCoupledStationTime(
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
     const unit = { stationCode: code, ...info };
-    return { ...(await writeTime(send, lead, clock, code, sameUnit, unit)), ...info };
+    const { time, sure } = await writeTime(send, lead, clock, code, sameUnit, unit);
+    const result = { ...time, ...info };
+    if (!signal) return result;
+    const good =
+      signalWithinMs === undefined ||
+      Math.abs(time.offsetMs) + time.uncertaintyMs <= signalWithinMs;
+    if (!sure || !good) return { ...result, beep: 'withheld' as const };
+    // Once, and whatever comes of it the clock stands: no retry, no write.
+    return {
+      ...result,
+      beep: await beep(send, 1, code).then(
+        () => 'confirmed' as const,
+        () => 'unconfirmed' as const
+      ),
+    };
   });
 }

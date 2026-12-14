@@ -570,3 +570,15 @@ export async function readCoupledBackupMemory(
     return { records: allRecords, overflow: loopCapped };
   });
 }
+
+/** Sends to the station in the USB port, after claiming direct mode (as
+ * readCards does) so the answer cannot come from a coupled station. Callers
+ * run inside oneAtATime, so no coupled operation switches the mode between. */
+export async function direct(station: ISiStation): Promise<CoupledSend> {
+  const [reply] = await station.sendMessage({
+    command: proto.cmd.SET_MS,
+    parameters: [proto.P_MS_DIRECT],
+  });
+  assertMode(reply, proto.P_MS_DIRECT);
+  return (message) => station.sendMessage(typeof message === 'function' ? message() : message);
+}
