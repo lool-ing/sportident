@@ -1970,6 +1970,48 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.deepEqual(transport.sent.at(-1), { command: SET_MS, parameters: [proto.P_MS_DIRECT] });
   });
 
+  describe('station adapters that do not match replies by their command', () => {
+    /** Unit 101 or 102 (`unit()`), code 31; `reply` may change a frame. */
+    const loose = (unit: () => number, reply = (_c: number, _p: number[], f: number[]) => f) => {
+      const sent: number[] = [];
+      const station: ISiStation = {
+        sendMessage(m) {
+          if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+          const { command, parameters: p } = m;
+          sent.push(command);
+          const f =
+            command === GET_SYS_VAL
+              ? memoryOf(31, unit(), p).slice(1, -3)
+              : command === GET_TIME
+                ? [GET_TIME, 9, 0x00, 31, ...SAT_PM_BYTES]
+                : [command, 3, 0x00, 31, p[0]!];
+          return Promise.resolve([reply(command, p, f)]);
+        },
+      };
+      return { station, sent };
+    };
+
+    test('a clock read answered for SET_TIME: the unit is checked, and named', async () => {
+      const asSetTime = (c: number, _p: number[], f: number[]) =>
+        c === GET_TIME ? [proto.cmd.SET_TIME, ...f.slice(1)] : f;
+      const options = { ...fast, now: () => SAT_PM.getTime() };
+      // The same unit: no clock to read.
+      const same = loose(() => 101, asSetTime);
+      const err: unknown = await getCoupledStationTime(same.station, options).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+      assert.ok(err instanceof ClockUnreadableError, String(err));
+      assert.deepEqual([err.stationCode, err.serialNumber], [31, 101]);
+      assert.equal(same.sent.filter((c) => c === GET_SYS_VAL).length, 2);
+      // Another unit by the unit check: that comes first.
+      let reads = 0;
+      const swapped = loose(() => (reads++ === 0 ? 101 : 102), asSetTime);
+      await assert.rejects(getCoupledStationTime(swapped.station, options), StationChangedError);
+      assert.equal(swapped.sent.at(-1), SET_MS);
+    });
+  });
+
   test('a malformed clock reply before the write stops the set', async () => {
     // Three slow reads, then a slower redo whose reply carries no time at all.
     for (const code of [31, 32]) {

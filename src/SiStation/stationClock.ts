@@ -328,6 +328,9 @@ const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
 /** A reply from another code number than the station's. */
 class OtherStationError extends Error {}
 
+/** A reply to another command than the one sent. */
+class OtherCommandError extends Error {}
+
 /** Throws unless station `code` answered `command`: a station swapped on the
  * reader must not get the write, nor lend its clock to another's serial
  * number. Only the code number is compared: two units with one code pass. */
@@ -406,7 +409,7 @@ async function quickSample(
     // Any reply of another command, kept or not: a station adapter other than
     // the multiplexer need not match replies by it.
     if (s.frame.length > 0 && s.frame[0] !== proto.cmd.GET_TIME)
-      throw new Error(`a reply of another command to GET_TIME: ${hex(s.frame)}`);
+      throw new OtherCommandError(`a reply of another command to GET_TIME: ${hex(s.frame)}`);
     if (s.frame.length >= 4) {
       station ??= codeOf(s.frame);
       assertStation(station, codeOf(s.frame), 'GET_TIME');
@@ -799,17 +802,20 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const s = await quickSample(send, clock, code);
+    let s: Sample | undefined;
     let t: StationTime | undefined;
     let error: unknown = new Error(SETTLED);
     try {
+      s = await quickSample(send, clock, code);
       t = decode(s, clock.offsetMin);
     } catch (e) {
+      // A reply of another command gave no time, as one that does not decode.
+      if (s === undefined && !(e instanceof OtherCommandError)) throw e;
       error = e;
     }
     // Checked also when the clock gave nothing: the error names the unit.
     await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
-    if (t !== undefined && s.held()) return { ...t, ...info };
+    if (t !== undefined && s?.held()) return { ...t, ...info };
     throw new ClockUnreadableError(error, { stationCode: code, ...info });
   });
 }
