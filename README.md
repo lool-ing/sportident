@@ -153,6 +153,20 @@ Other entry points, all exported from the package root:
   sent.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
+- `signal(station, count)` makes the station in the USB port beep `count`
+  times (1-255); `signalCoupled(station, count)` makes a coupled station
+  beep, for example once its clock is set, so the next one can go on the
+  reader. It reads the coupled station's clock first: an asleep station
+  throws `CoupledStationAsleepError` and gets no SIGNAL. SIGNAL is sent
+  once, never retried: without a reply the call throws, though the station
+  may have beeped. The station is expected to answer with
+  the count after its code number (`F9 03 CN1 CN0 count`, as sportident.js
+  reads it); any other reply throws, and so does a coupled SIGNAL answered
+  by another station than the clock read. Seen on hardware: one beep from
+  a BSM8 in the USB port and BSF9 units coupled (the replies only), two
+  heard from a BSM8 in the USB port, and three heard with a BSF9 coupled on
+  it (which of the two sounded was not certain). Other counts and models
+  are untried.
 
 ## Raw pages
 
