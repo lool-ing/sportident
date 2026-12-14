@@ -1920,24 +1920,67 @@ describe('station clock, contact, late replies and timing around the write', () 
     return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + back } });
   };
 
-  test('a pause on the computer between its clock reads stays within the uncertainty', async () => {
-    // Every read of either clock takes 30 ms (a busy or paused process).
+  test('a pause on the computer between its clock reads: no offset beyond the uncertainty', async () => {
+    // Every read of either clock takes 30 ms (a busy or paused process). Such a
+    // pause cannot be told from a step of the computer's clock: no offset.
     for (const get of [getStationTime, getCoupledStationTime]) {
       const s = linkedStation(
         () => 4,
         () => 4
       );
       const slow = () => (s.clock += 30);
-      const t = await get(new SiMainStation(s.transport), {
-        ...s.options,
-        now: slow,
-        elapsed: slow,
-      });
-      assert.ok(
-        Math.abs(t.offsetMs) <= t.uncertaintyMs,
-        `${get.name}: ${t.offsetMs} ± ${t.uncertaintyMs}`
+      await assert.rejects(
+        get(new SiMainStation(s.transport), { ...s.options, now: slow, elapsed: slow }),
+        /stepped/,
+        get.name
       );
     }
+  });
+
+  test('a long pause between the clock reads cannot hide a step', async () => {
+    // The computer's clock steps 200 ms ahead during a unit check, and the
+    // process pauses 194 ms right after its next read of the computer's clock.
+    const station = (check: number) => {
+      let ahead = 0; // the steady clock minus the computer's clock
+      let pause = false;
+      const s = linkedStation(
+        (c, n) => {
+          if (c !== GET_SYS_VAL || n !== check) return 4;
+          pause = true;
+          ahead -= 200;
+          return 204;
+        },
+        () => 4
+      );
+      let paused = false;
+      const now = () => {
+        paused = pause;
+        pause = false;
+        return s.clock;
+      };
+      const elapsed = () => {
+        if (paused) [paused, s.clock] = [false, s.clock + 194];
+        return s.clock + ahead;
+      };
+      return Object.assign(s, { options: { ...s.options, now, elapsed } });
+    };
+    const get = station(1);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(get.transport), get.options),
+      /stepped/
+    );
+    const before = station(1);
+    const t = await setCoupledStationTime(
+      new SiMainStation(before.transport),
+      new Date(before.clock),
+      before.options
+    );
+    assert.equal(t.before, undefined);
+    const back = station(2);
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(back.transport), new Date(back.clock), back.options),
+      ClockReadBackError
+    );
   });
 
   test('a computer clock stepped during the last unit check: no offset, no correction', async () => {
