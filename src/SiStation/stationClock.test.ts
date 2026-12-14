@@ -1906,6 +1906,33 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.equal(set.ahead.length, 1);
   });
 
+  test('stepped back during a redo and forward during the unit check: no offset', async () => {
+    // The quickest read comes after the step back; the step forward undoes it.
+    const backAndForth = (slow: number[], backOn: number, forwardOn: number) => {
+      let ahead = 0; // the steady clock minus the computer's clock
+      const s = linkedStation(
+        (c, n) => {
+          if (c === GET_TIME && n === backOn) return ((ahead += 1000), 150 - 1000);
+          if (c === GET_SYS_VAL && n === forwardOn) return ((ahead -= 1000), 4 + 1000);
+          return c === GET_TIME && slow.includes(n) ? 150 : 4;
+        },
+        (c, n) => (c === GET_TIME && slow.includes(n) ? 150 : 4)
+      );
+      return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + ahead } });
+    };
+    const get = backAndForth([0, 1], 1, 1);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(get.transport), get.options),
+      /stepped/
+    );
+    const set = backAndForth([1, 2], 2, 2);
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(set.transport), new Date(set.clock), set.options),
+      ClockReadBackError
+    );
+    assert.equal(set.ahead.length, 1);
+  });
+
   test('the 4-byte unit check answered as recorded on hardware', async () => {
     // A BSF9, serial number 589859, code 107: the reply with its CRC, as it came.
     const recorded = [0x02, 0x83, 0x07, 0x00, 0x6b, 0x00, 0x00, 0x09, 0x00, 0x23, 0xb3, 0x01, 0x03];
