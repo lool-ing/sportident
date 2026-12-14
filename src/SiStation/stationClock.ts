@@ -209,9 +209,11 @@ export class ClockReadBackError extends Error {
   }
 }
 
-/** A coupled get read the unit, but its clock gave no offset: one never set
- * (month 0), or a read the computer's clock stepped during, or after until it
- * was approved. `cause` says which. The unit is as read first, then checked. */
+/** A coupled get read the unit, but its clock gave no offset: a reply with
+ * no time in it (a clock never set, month 0, or one that does not decode), or
+ * a read the computer's clock stepped during, or after until it was approved.
+ * `cause` says which. The unit is as read first, then checked: a failed check
+ * throws its own error instead. */
 export class ClockUnreadableError extends Error {
   readonly stationCode: number;
   readonly serialNumber: number;
