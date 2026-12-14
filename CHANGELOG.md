@@ -26,9 +26,9 @@ whose records match those SPORTident's configuration software showed.
   the correction included, was unconfirmed, when a step of the computer's
   clock was seen from a write until its read-back was approved, or when the
   set throws before SIGNAL. If only restoring direct mode fails afterwards,
-  `ReaderModeUnknownError.operation` holds the set's result, `beep`
-  included: the clock is set, and the unit may have beeped. The result's
-  `beep` is `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the
+  `ReaderModeUnknownError.operation.value` holds the set's result, `beep`
+  included: the clock is set, and the unit may have beeped. The result, a
+  `CoupledSetResult` (exported), has `beep`: `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the
   station may have beeped) or `withheld`. SIGNAL is sent once, and nothing
   is written again whatever comes of it. A `signal` that is not a boolean
   throws a `TypeError` before anything is sent.
