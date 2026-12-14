@@ -2664,21 +2664,31 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
     });
 
-    test('none after a step during a read-back redo not kept, after the correction too', async () => {
-      // Read-back `slow` takes 310 ms, its redo 140 ms with the computer's clock
-      // stepping 120 ms ahead, the next 40 ms: that one is kept.
-      const station = (slow: number) => {
+    test('none after a step in a read-back redo not kept, after the correction too', async () => {
+      // Read-back `slow` takes 310 ms; its redos step the computer's clock by
+      // `steps` ms each; the next read takes 40 ms and is kept.
+      const station = (slow: number, steps: readonly number[]) => {
         let ahead = 0; // the steady clock minus the computer's clock
-        const legs: Record<number, number> = { [slow]: 155, [slow + 2]: 20 };
+        const leg = (c: number, n: number) =>
+          c !== GET_TIME
+            ? 4
+            : n === slow
+              ? 155
+              : n > slow && n - slow <= steps.length
+                ? 10
+                : n > slow
+                  ? 20
+                  : 4;
         const s = linkedStation(
           (c, n) => {
             if (c === SET_MS) return 4;
             if (c === SET_TIME) return 125;
-            if (c !== GET_TIME) return 4;
-            if (n === slow + 1) return ((ahead -= 120), 10 + 120);
-            return legs[n] ?? 4;
+            const step = c === GET_TIME && n > slow ? steps[n - slow - 1] : undefined;
+            if (step === undefined) return leg(c, n);
+            ahead -= step;
+            return leg(c, n) + step;
           },
-          (c, n) => (c === GET_TIME ? (legs[n] ?? 4) : 4),
+          leg,
           beeped
         );
         return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + ahead } });
@@ -2686,20 +2696,22 @@ describe('station clock, contact, late replies and timing around the write', () 
       for (const [slow, written] of [
         [1, 1],
         [2, 2],
-      ] as const) {
-        const s = station(slow);
-        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
-          ...s.options,
-          signal: true,
-        });
-        assert.equal(t.beep, 'withheld', `read-back ${slow}`);
-        assert.equal(signals(s.transport).length, 0, `read-back ${slow}`);
-        assert.equal(writes(s.transport), written, `read-back ${slow}`);
-        assert.deepEqual(s.transport.sent.at(-1), {
-          command: SET_MS,
-          parameters: [proto.P_MS_DIRECT],
-        });
-      }
+      ] as const)
+        for (const steps of [[120], [120, -120]]) {
+          const name = `read-back ${slow}, steps ${steps}`;
+          const s = station(slow, steps);
+          const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+            ...s.options,
+            signal: true,
+          });
+          assert.equal(t.beep, 'withheld', name);
+          assert.equal(signals(s.transport).length, 0, name);
+          assert.equal(writes(s.transport), written, name);
+          assert.deepEqual(s.transport.sent.at(-1), {
+            command: SET_MS,
+            parameters: [proto.P_MS_DIRECT],
+          });
+        }
     });
 
     test('signal is read when the set is called', async () => {
