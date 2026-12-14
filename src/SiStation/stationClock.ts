@@ -122,6 +122,12 @@ function stopwatch(
 
 export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
 
+export type CoupledSetOptions = CoupledClockOptions & {
+  /** The serial number of the unit to set, from an earlier read: another unit
+   * on the reader throws StationChangedError (wrote: false) before any write. */
+  expectSerial?: number;
+};
+
 /** An error's message; a value a transport rejected with may not even convert. */
 const messageOf = (e: unknown): string => {
   try {
@@ -174,7 +180,7 @@ export class ClockReadBackError extends Error {
  * read last is not the one read first. With `wrote`, SET_TIME was sent and
  * which unit got it, if any, is unknown; without, nothing was written. */
 export class StationChangedError extends Error {
-  /** Read first. */
+  /** Read first, or expected (expectSerial). */
   readonly serialNumber: number;
   /** Read last. */
   readonly found: number;
@@ -634,12 +640,15 @@ export async function getCoupledStationTime(
 export async function setCoupledStationTime(
   station: ISiStation,
   date: Date,
-  options: CoupledClockOptions = {}
+  options: CoupledSetOptions = {}
 ): Promise<CoupledStationTime & SetStationTimeResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
+    const { expectSerial } = options;
+    if (expectSerial !== undefined && info.serialNumber !== expectSerial)
+      throw new StationChangedError(expectSerial, info.serialNumber, false);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
     return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };

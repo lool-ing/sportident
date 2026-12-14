@@ -1698,6 +1698,45 @@ describe('station clock, contact, late replies and timing around the write', () 
       e instanceof StationChangedError
     );
 
+  /** Unit 101, code 31, on the reader, its clock on time. */
+  const unit101 = () =>
+    new FakeTransport((command, parameters) => {
+      if (command === SET_MS) return msReply(parameters);
+      if (command === GET_SYS_VAL) return memoryOf(31, 101, parameters);
+      if (command === SET_TIME) return frame(command, [0x00, 31, ...parameters]);
+      if (command === GET_TIME) return frame(command, [0x00, 31, ...SAT_PM_BYTES]);
+      return undefined;
+    });
+  const onTime = { ...fast, now: () => SAT_PM.getTime() };
+
+  test('expectSerial: the unit expected is set', async () => {
+    const transport = unit101();
+    const t = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      ...onTime,
+      expectSerial: 101,
+    });
+    assert.equal(t.serialNumber, 101);
+    assert.equal(writes(transport), 1);
+  });
+
+  test('expectSerial: another unit gets nothing but the memory read', async () => {
+    const transport = unit101();
+    const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      ...onTime,
+      expectSerial: 102,
+    }).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof StationChangedError && !err.wrote, String(err));
+    assert.deepEqual([err.serialNumber, err.found], [102, 101]);
+    assert.deepEqual(transport.sent, [
+      { command: SET_MS, parameters: [proto.P_MS_REMOTE] },
+      { command: GET_SYS_VAL, parameters: [0x00, 0x80] },
+      { command: SET_MS, parameters: [proto.P_MS_DIRECT] },
+    ]);
+  });
+
   test('a failed read before the write stops the set: no SET_TIME', async () => {
     // Unit 101 (code 31) answers a slow first GET_TIME; the redo gets NAKs, and
     // unit 102 is on the reader from then on. Or: one NAK, and unit 102 answers the retry.

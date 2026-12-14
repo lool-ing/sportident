@@ -128,5 +128,6 @@ export type {
   SetStationTimeResult,
   ClockOptions,
   CoupledClockOptions,
+  CoupledSetOptions,
 } from './SiStation/stationClock.ts';
 export { StationMode } from './SiStation/BaseSiStation.ts';
