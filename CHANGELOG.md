@@ -62,8 +62,9 @@ simulated replies only.
   unconfirmed direct mode still does.
 - Clock calls, direct ones too, check the station code of every clock
   reply matched to its request against the first one (coupled calls:
-  against the first memory read); a reply that comes after its timeout is
-  not checked. A correction answered by another code throws
+  against the first memory read). Replies match their request by command
+  only, so a late reply can be taken for the next one of that command. A
+  correction answered by another code throws
   `ClockWriteUnknownError`, even when the read-back after it looks right.
   When a unit check after a write finds another unit, `StationChangedError`
   with `wrote: true` comes first, after either write.
@@ -75,9 +76,9 @@ simulated replies only.
   unit's serial number and code before the write, after each read-back and
   after a get's read.
 - Round trips are also timed on a clock that never steps (`elapsed`). A
-  read during which the computer's clock stepped, until it was approved,
-  gives no offset; a pause of the process between reading the two clocks
-  counts as a step. A correction is sent only if no step was seen since the first
+  read during which the computer's clock stepped by more than 10 ms, until
+  it was approved, gives no offset; so does a pause of more than 10 ms
+  between reading the two clocks. Smaller steps are tolerated. A correction is sent only if no step was seen since the first
   write. No time past 2099 is sent.
 - Direct sets: when the USB reply time varies between the two SET_TIMEs,
   the correction can leave the station further off; the result says by
