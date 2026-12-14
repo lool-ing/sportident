@@ -105,9 +105,10 @@ Other entry points, all exported from the package root:
   it back, and returns the clock as read before the write as `before`
   (none when it cannot be decoded or timed, such as a clock never set).
   Each round trip is also timed on a clock that never steps: a read the
-  computer's clock stepped during, or before its unit check was done,
-  gives no offset, so a get throws, and so does a set's read-back, with
-  `ClockReadBackError`. Tried on hardware: coupled gets and sets of a BSF9
+  computer's clock stepped during, or after until it is approved (after
+  its unit check, if any), gives no offset, so a get throws, and so does a
+  set's read-back, with `ClockReadBackError`; a step before the write
+  leaves out `before`. Tried on hardware: coupled gets and sets of a BSF9
   through a BSM8 and a BSM7, and direct sets of both, corrections
   included; an asleep coupled unit got no write. `offsetMin` and the paths
   for a swapped unit or a lost reply are tried against simulated replies
@@ -126,7 +127,10 @@ Other entry points, all exported from the package root:
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
   with `before`, its `cause` the reason): the clock is set. Any other
   error from a set, `ReaderModeUnknownError` aside and
-  `StationChangedError` with `wrote` too, means nothing was written. A set
+  `StationChangedError` with `wrote` too, means nothing was written.
+  `setCoupledStationTime(station, date, { expectSerial })` checks the unit
+  first: another serial number on the reader throws `StationChangedError`
+  with `wrote: false`, before the clock is read or set. A set
   reads the clock first, each read sent once: a read that fails or brings
   no time, or `CoupledStationAsleepError` before it, stops the set before
   the write. The time is sent ahead by half that read's round trip,

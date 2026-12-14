@@ -1698,6 +1698,45 @@ describe('station clock, contact, late replies and timing around the write', () 
       e instanceof StationChangedError
     );
 
+  /** Unit 101, code 31, on the reader, its clock on time. */
+  const unit101 = () =>
+    new FakeTransport((command, parameters) => {
+      if (command === SET_MS) return msReply(parameters);
+      if (command === GET_SYS_VAL) return memoryOf(31, 101, parameters);
+      if (command === SET_TIME) return frame(command, [0x00, 31, ...parameters]);
+      if (command === GET_TIME) return frame(command, [0x00, 31, ...SAT_PM_BYTES]);
+      return undefined;
+    });
+  const onTime = { ...fast, now: () => SAT_PM.getTime() };
+
+  test('expectSerial: the unit expected is set', async () => {
+    const transport = unit101();
+    const t = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      ...onTime,
+      expectSerial: 101,
+    });
+    assert.equal(t.serialNumber, 101);
+    assert.equal(writes(transport), 1);
+  });
+
+  test('expectSerial: another unit gets nothing but the memory read', async () => {
+    const transport = unit101();
+    const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+      ...onTime,
+      expectSerial: 102,
+    }).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof StationChangedError && !err.wrote, String(err));
+    assert.deepEqual([err.serialNumber, err.found], [102, 101]);
+    assert.deepEqual(transport.sent, [
+      { command: SET_MS, parameters: [proto.P_MS_REMOTE] },
+      { command: GET_SYS_VAL, parameters: [0x00, 0x80] },
+      { command: SET_MS, parameters: [proto.P_MS_DIRECT] },
+    ]);
+  });
+
   test('a failed read before the write stops the set: no SET_TIME', async () => {
     // Unit 101 (code 31) answers a slow first GET_TIME; the redo gets NAKs, and
     // unit 102 is on the reader from then on. Or: one NAK, and unit 102 answers the retry.
@@ -2010,10 +2049,51 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
   });
 
-  test('a redo the computer clock stepped during does not void the read before it', async () => {
-    const s = steppedOn(GET_TIME, 1, 190, 296);
-    const t = await getStationTime(new SiMainStation(s.transport), s.options);
-    assert.equal(t.uncertaintyMs, 300);
+  test('a redo the computer clock stepped during: the read before it is void too', async () => {
+    // That read is on the clock before the step: no offset against today's.
+    for (const get of [getStationTime, getCoupledStationTime]) {
+      const s = steppedOn(GET_TIME, 1, 190, 296);
+      await assert.rejects(get(new SiMainStation(s.transport), s.options), /stepped/, get.name);
+    }
+  });
+
+  test('a pause at the reply, then a small step: no offset', async () => {
+    // 8 ms pass between the two clock reads at the reply; the computer's clock
+    // then steps back 16 ms during the unit check. Each alone is allowed.
+    const station = (nth: number, check: number) => {
+      let ahead = 0; // the steady clock minus the computer's clock
+      let armed = false;
+      const s = linkedStation(
+        (c, n) => (c === GET_SYS_VAL && n === check ? ((ahead += 16), 4 - 16) : 4),
+        (c, n) => ((armed ||= c === GET_TIME && n === nth), 4)
+      );
+      const elapsed = () => {
+        if (armed) [armed, s.clock] = [false, s.clock + 8];
+        return s.clock + ahead;
+      };
+      return Object.assign(s, { options: { ...s.options, elapsed } });
+    };
+    const get = station(0, 1);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(get.transport), get.options),
+      /stepped/
+    );
+    const set = station(1, 2);
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(set.transport), new Date(set.clock), set.options),
+      ClockReadBackError
+    );
+    assert.equal(set.ahead.length, 1);
+  });
+
+  test('a computer clock stepped between the first read and the write: no before', async () => {
+    const s = steppedOn(GET_SYS_VAL, 1, 1000);
+    const t = await setCoupledStationTime(
+      new SiMainStation(s.transport),
+      new Date(s.clock),
+      s.options
+    );
+    assert.equal(t.before, undefined);
   });
 
   test('a computer clock stepped during the write: no correction', async () => {
