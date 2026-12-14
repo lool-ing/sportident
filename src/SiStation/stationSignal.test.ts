@@ -229,8 +229,9 @@ describe('station signal', () => {
 
   describe('signalCoupled with expectSerial', () => {
     const { SET_MS, GET_SYS_VAL, SIGNAL } = proto.cmd;
-    /** Unit `serial`, code 31: its first 128 bytes hold the serial number first. */
-    const unit = (serial: number, awake = true) => {
+    /** Unit `serial`, code 31: its first 128 bytes hold the serial number
+     * first. Its SIGNAL reply names `signalCode`. */
+    const unit = (serial: number, awake = true, signalCode = 0x1f) => {
       const memory = [
         ...[24, 16, 8, 0].map((s) => (serial >>> s) & 0xff),
         ...Array<number>(124).fill(0),
@@ -239,7 +240,7 @@ describe('station signal', () => {
         if (command === SET_MS) return frame(command, [0x00, 0x1f, p[0]!]);
         if (command === GET_SYS_VAL && awake)
           return frame(command, [0x00, 0x1f, p[0]!, ...memory.slice(p[0]!, p[0]! + p[1]!)]);
-        if (command === SIGNAL) return frame(SIGNAL, [0x00, 0x1f, p[0]!]);
+        if (command === SIGNAL) return frame(SIGNAL, [0x00, signalCode, p[0]!]);
         return undefined;
       });
     };
@@ -264,6 +265,15 @@ describe('station signal', () => {
       assert.ok(err instanceof StationChangedError, String(err));
       assert.deepEqual([err.serialNumber, err.found, err.wrote], [7, 42, false]);
       assert.deepEqual(commands(transport), [SET_MS, GET_SYS_VAL, SET_MS]);
+      assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+    });
+
+    test('a SIGNAL answered by another code: an error, after the SIGNAL', async () => {
+      const transport = unit(589859, true, 0x20);
+      await assert.rejects(
+        signalCoupled(new SiMainStation(transport), 1, { ...fast, expectSerial: 589859 }),
+        /station 32 answered SIGNAL, not station 31/
+      );
       assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
     });
 
