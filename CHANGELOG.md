@@ -5,6 +5,58 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-14
+
+A confirmation beep after a checked clock set, a beep only the chosen unit
+gives, and backups without old records past the pointer.
+
+SPORTident's configuration software was seen on hardware sending SIGNAL
+right after a confirmed SET_TIME and before restoring direct mode; the beep
+after a set keeps that order, with the library's read-back and unit check
+in between. The beep after a set, `signalWithinMs` and `expectSerial` on
+`signalCoupled` were tried against simulated replies only. The backup fix
+was checked against four recorded station reads (three BSF8, one BSF9),
+whose records match those SPORTident's configuration software showed.
+
+### Added
+
+- `setCoupledStationTime(station, date, { signal: true })` makes the unit
+  beep once (SIGNAL `F9 01`) in the same session, after the last read-back
+  and unit check and before direct mode returns. No beep when a SET_TIME,
+  the correction included, was unconfirmed, when a step of the computer's
+  clock was seen from a write until its read-back was approved, or when the
+  set throws. The result's `beep` is `confirmed`, `unconfirmed` (SIGNAL got
+  no valid reply; the station may have beeped) or `withheld`. SIGNAL is
+  sent once, and nothing is written again whatever comes of it. A `signal`
+  that is not a boolean throws a `TypeError` before anything is sent.
+- `signalWithinMs`: beep only when `abs(offsetMs) + uncertaintyMs` is at
+  most this, the same limit that makes the time good. Without it the beep
+  does not judge the offset. A value that is not a finite number of ms, 0
+  or more, throws a `RangeError` before anything is sent.
+- `signalCoupled(station, count, { expectSerial })` reads the unit's serial
+  number first and again right before SIGNAL: another unit, even with the
+  same station code, throws `StationChangedError` with `wrote: false` and
+  gets no SIGNAL. A very late reply to the first memory read can make the
+  call fail without a beep; it can be made again.
+
+### Changed
+
+- A clock reply, kept or not, must answer its own command (GET_TIME or
+  SET_TIME), and the unit check rejects a reply to another command and
+  checks its length byte. This matters for station adapters that do not
+  match replies by command; the default multiplexer already does. A coupled
+  get that gets another command's reply still checks the unit, and throws
+  `ClockUnreadableError` with it, or `StationChangedError`.
+- A clock reading that throws or is not a number counts as a step of the
+  computer's clock, in every clock call.
+
+### Fixed
+
+- `readBackupMemory` and `readCoupledBackupMemory` no longer return old
+  records stored after the backup pointer. Backups read before 0.4.0 may
+  include such records from earlier events. Full or wrapped backup memory
+  is not tried.
+
 ## [0.3.0] - 2026-12-14
 
 Coupled clock sets that check which unit is on the reader and say what
@@ -183,6 +235,7 @@ this version at a competition before that.
 - Wire protocol helpers `parse`, `render`, `CRC16` and `proto` (extended
   protocol only).
 
+[0.4.0]: https://github.com/lool-ing/sportident/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/lool-ing/sportident/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/lool-ing/sportident/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lool-ing/sportident/releases/tag/v0.1.0
