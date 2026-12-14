@@ -29,6 +29,8 @@ import { replayFixture } from './replay.ts';
 const HERE = path.dirname(url.fileURLToPath(import.meta.url));
 const FIXTURE_DIR = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'bench');
 
+const SYNTHETIC_DIR = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'synthetic');
+
 const CARD_SLUGS: ReadonlyArray<string> = ['si5', 'si9', 'si10', 'siac'];
 
 describe('production replayFixture round-trips all committed bench fixtures', () => {
@@ -45,4 +47,10 @@ describe('production replayFixture round-trips all committed bench fixtures', ()
       );
     });
   }
+});
+
+test('replayFixture matches=true for synthetic si5-series1 (read and ACKed)', async () => {
+  const basename = path.join(SYNTHETIC_DIR, 'si5-series1');
+  const result = await replayFixture(basename, { allowedRoots: [SYNTHETIC_DIR] });
+  assert.strictEqual(result.matches, true, `diff:\n${result.diff ?? '(no diff captured)'}`);
 });
