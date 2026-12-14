@@ -56,8 +56,9 @@ export interface CoupledSetResult extends CoupledStationTime, SetStationTimeResu
   /** The confirmation beep: `confirmed`, the station answered SIGNAL;
    * `unconfirmed`, SIGNAL went out without a valid answer, so it may have
    * beeped, or another unit did; `withheld`, none was sent, as a SET_TIME
-   * (the correction) was not confirmed, or the computer's clock stepped
-   * while one went. The clock result stands either way. */
+   * (the correction) was not confirmed, or the computer's clock stepped, or a
+   * reading of it failed or gave no number, from a write until its read-back
+   * was approved. The clock result stands either way. */
   beep?: 'confirmed' | 'unconfirmed' | 'withheld';
 }
 

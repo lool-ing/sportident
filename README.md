@@ -154,13 +154,14 @@ Other entry points, all exported from the package root:
   makes the station beep once, in the same session: after the last
   read-back and unit check, before direct mode is restored, and only when
   every SET_TIME sent was confirmed, with no step of the computer's clock
-  while it went. The result's `beep` says how it went: `confirmed`,
+  (nor a reading of it that failed or gave no number) from a write until
+  its read-back was approved. The result's `beep` says how it went: `confirmed`,
   `unconfirmed` (SIGNAL got no valid reply; the station may have beeped)
   or `withheld` (no SIGNAL). It does not judge the offset: that is in the
   result. SIGNAL is sent once; whatever comes of it, the clock result
-  stands and nothing is written again. A set that throws sends no SIGNAL,
-  but for `ReaderModeUnknownError`: its `operation` holds the result, with
-  `beep`.
+  stands and nothing is written again. A set that throws sends no SIGNAL;
+  when only restoring direct mode failed, `ReaderModeUnknownError`'s
+  `operation` holds the set's result, with `beep`.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 - `signal(station, count)` makes the station in the USB port beep `count`
