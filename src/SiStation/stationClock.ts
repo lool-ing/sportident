@@ -96,18 +96,26 @@ const STEPPED_MS = 10;
 /** Starts timing a round trip, from `startedAt` on the computer's clock.
  * `stop()` gives its end on that clock and its length in ms, or -1 when the
  * computer's clock stepped meanwhile: read the end there, not again. */
-function stopwatch({ now, elapsed }: Clock): {
+function stopwatch(
+  { now, elapsed }: Clock,
+  from?: { at: number; end: number }
+): {
   startedAt: number;
-  stop: () => { at: number; trip: number };
+  stop: () => { at: number; end: number; trip: number };
 } {
-  const startedAt = now();
-  const start = elapsed();
+  const startedAt = from?.at ?? now();
+  const start = from?.end ?? elapsed();
   return {
     startedAt,
     stop: () => {
       const at = now();
-      const trip = elapsed() - start;
-      return { at, trip: trip < 0 || Math.abs(at - startedAt - trip) > STEPPED_MS ? -1 : trip };
+      const end = elapsed();
+      const trip = end - start;
+      return {
+        at,
+        end,
+        trip: trip < 0 || Math.abs(at - startedAt - trip) > STEPPED_MS ? -1 : trip,
+      };
     },
   };
 }
@@ -246,8 +254,15 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
     false,
     once
   );
-  const { at, trip } = (watch ?? stopwatch(clock)).stop();
-  return { frame, receivedAt: at, trip, retried: attempts > 1, since: stopwatch(clock) };
+  const stopped = (watch ?? stopwatch(clock)).stop();
+  // `since` goes on from the very readings that timed the reply: no gap.
+  return {
+    frame,
+    receivedAt: stopped.at,
+    trip: stopped.trip,
+    retried: attempts > 1,
+    since: stopwatch(clock, stopped),
+  };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
