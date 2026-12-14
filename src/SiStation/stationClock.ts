@@ -662,9 +662,9 @@ export async function setCoupledStationTime(
 ): Promise<CoupledSetResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
+  const { expectSerial } = options;
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const { expectSerial } = options;
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
       throw new StationChangedError(expectSerial, info.serialNumber, false);
     const sameUnit = (wrote: boolean) =>
