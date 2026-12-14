@@ -157,7 +157,7 @@ describe('station signal', () => {
     coupled107: [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x01, 0xf4, 0x6d, 0x03],
     coupled29: [0x02, 0xf9, 0x03, 0x00, 0x1d, 0x01, 0x75, 0x5a, 0x03],
   };
-  /** Every SIGNAL sent (each for one beep here). */
+  /** Every SIGNAL sent. */
   const signals = (t: FakeTransport) => t.out.filter((b) => b[2] === proto.cmd.SIGNAL).map(hex);
   const recordedStation = (code: number, signalReply: number[]) =>
     new FakeTransport((command, parameters) => {
@@ -184,6 +184,33 @@ describe('station signal', () => {
       assert.deepEqual(signals(transport), [recordedRequest]);
     });
   }
+
+  test('replays the two and three beeps recorded on hardware, each heard', async () => {
+    const direct = recordedStation(0x0a, [0x02, 0xf9, 0x03, 0x00, 0x0a, 0x02, 0x76, 0x28, 0x03]);
+    await signal(new SiMainStation(direct), 2);
+    assert.deepEqual(signals(direct), ['ff 02 f9 01 02 14 0a 03']);
+    const coupled = recordedStation(0x6b, [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x03, 0xf6, 0x6d, 0x03]);
+    await signalCoupled(new SiMainStation(coupled), 3, fast);
+    assert.deepEqual(signals(coupled), ['ff 02 f9 01 03 15 0a 03']);
+  });
+
+  test('a NAK to the clock read: only the clock read is sent again, then one SIGNAL', async () => {
+    // As recorded through a BSM8: GET_TIME refused once, then answered.
+    let reads = 0;
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === proto.cmd.SET_MS) return frame(command, [0x00, 0x6b, parameters[0]!]);
+      if (command === proto.cmd.GET_TIME)
+        return reads++ === 0
+          ? [proto.NAK]
+          : frame(command, [0x00, 0x6b, 26, 12, 12, 0x0d, 0x0f, 0x43, 0x80]);
+      if (command === proto.cmd.SIGNAL)
+        return [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x03, 0xf6, 0x6d, 0x03];
+      return undefined;
+    });
+    await signalCoupled(new SiMainStation(transport), 3, fast);
+    const { SET_MS, GET_TIME, SIGNAL } = proto.cmd;
+    assert.deepEqual(commands(transport), [SET_MS, GET_TIME, GET_TIME, SIGNAL, SET_MS]);
+  });
 
   test('sends only SET_MS, GET_TIME and SIGNAL; coupled ends in direct mode', async () => {
     // So never SET_SYS_VAL, ERASE_BDATA, SET_TIME or OFF, on a failure either.
