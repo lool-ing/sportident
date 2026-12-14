@@ -16,6 +16,8 @@
 //   - SiCard11/PCard cardNumber path retained from upstream (4-byte arr2cardNumber).
 //   - siPunchCode(): punch control code including the PTD's code bits 8-9 (upstream
 //     reads the CN byte only, so controls above 255 came out modulo 256).
+//   - arr2cardNumber(): SI-Card 5 series 1 is the number alone (block 0 holds
+//     series byte 1, the station's detection 0); upstream adds 100000 for 1.
 // See NOTICE.md for cumulative attribution.
 
 import { proto } from './constants.ts';
@@ -84,7 +86,8 @@ export const arr2cardNumber = (arr: (number | undefined)[]): number | undefined 
   const fourthSet = arr.length === 4 && (arr[3] as number) !== 0x00;
   if (fourthSet || 4 < (arr[2] as number)) {
     cardnum |= (arr[2] as number) << 16;
-  } else {
+  } else if (1 < (arr[2] as number)) {
+    // SI-Card 5: series 2-4 are printed with the series; series 1 is not.
     cardnum += (arr[2] as number) * 100000;
   }
   if (arr.length === 4) {
