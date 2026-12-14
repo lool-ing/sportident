@@ -364,8 +364,10 @@ async function quickSample(
   clock: Clock,
   code?: number,
   strict = false
-): Promise<Sample> {
+): Promise<Sample & { stepped: boolean }> {
   let best = await sample(send, clock, strict);
+  // A step seen in any read, kept or not: the clock is not to be trusted over the whole.
+  let stepped = trip(best) < 0;
   // Every reply, not only the quickest kept, must come from one station.
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
@@ -387,9 +389,10 @@ async function quickSample(
     check(next);
     last = next;
     // A redo the computer's clock stepped during times nothing: it is not kept.
-    if (trip(next) >= 0 && trip(next) < trip(best)) best = next;
+    if (trip(next) < 0) stepped = true;
+    else if (trip(next) < trip(best)) best = next;
   }
-  return best;
+  return { ...best, stepped };
 }
 
 /** The 7 time bytes for instant `ms` at UTC + `offsetMin` (date2arr's layout). */
@@ -505,7 +508,7 @@ async function checkUnit(
  * says whether the computer's clock has held since that read's reply. */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number) => {
   const s = await quickSample(send, clock, code);
-  return { t: decode(s, clock.offsetMin), held: s.held };
+  return { t: decode(s, clock.offsetMin), held: s.held, stepped: s.stepped };
 };
 
 /** A time the station cannot hold, found before it was sent. */
@@ -603,32 +606,41 @@ async function writeTime(
   // the read's own error.
   const rank = (e: unknown) =>
     e instanceof StationChangedError ? 2 : e instanceof OtherStationError ? 1 : 0;
-  const verifiedRead = async () => {
+  // `steady`: the computer's clock held from `since` until the read was
+  // approved, on the one reading that approves it, and no read saw a step.
+  const verifiedRead = async (since?: Reading) => {
     const read = await readQuick(send, clock, station).catch((error: unknown) => ({ error }));
     const failed = await sameUnit(true).then(
       (): unknown[] => [],
       (e: unknown) => [e]
     );
     if ('t' in read && failed.length === 0) {
-      if (read.held()) return read.t;
+      const end = reading(clock);
+      if (read.held(end)) {
+        const steady = !read.stepped && (since === undefined || span(since, end) >= 0);
+        return { t: read.t, steady };
+      }
       failed.push(new Error(SETTLED));
     }
     if ('error' in read) failed.unshift(read.error);
     throw failed.sort((a, b) => rank(b) - rank(a))[0];
   };
   // After a confirmed write, a failed read-back must not read as nothing written.
-  const readBack = () =>
-    verifiedRead().catch((e: unknown) => {
+  const readBack = (since?: Reading) =>
+    verifiedRead(since).catch((e: unknown) => {
       throw e instanceof StationChangedError ? e : new ClockReadBackError(e, before, unit);
     });
   // A write not confirmed: the station may have set its clock and lost the reply.
   const unknown = async (writeError: unknown): Promise<never> => {
     let readError: unknown;
-    const back = await verifiedRead().catch((e: unknown) => {
-      if (e instanceof StationChangedError) throw e;
-      readError = e;
-      return undefined;
-    });
+    const back = await verifiedRead().then(
+      (r) => r.t,
+      (e: unknown) => {
+        if (e instanceof StationChangedError) throw e;
+        readError = e;
+        return undefined;
+      }
+    );
     throw new ClockWriteUnknownError(writeError, back, readError, unit);
   };
   // Last before the write: the memory read may have taken a late reply, and
@@ -644,11 +656,9 @@ async function writeTime(
       return unknown(e);
     }
   );
-  const back = await readBack();
+  // Not steady from the write on: a step would pass for the write's error.
+  const { t: back, steady } = await readBack(start);
   const error = back.offsetMs - lead;
-  // From the write until the read-back was approved: a step of the computer's
-  // clock in between, as in a redo not kept, would pass for the write's error.
-  const held = stopwatch(clock, start).stop().trip >= 0;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
   // way stays under CORRECT_ABOVE_MS (measured coupled: some 25 ms). A USB capture
@@ -656,12 +666,12 @@ async function writeTime(
   if (
     Math.abs(error) <= CORRECT_ABOVE_MS ||
     writeTrip < 0 ||
-    !held ||
+    !steady ||
     writeTrip > LONG_READ_MS ||
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
-    return { time: withBefore(back), sure: writeTrip >= 0 && held };
+    return { time: withBefore(back), sure: writeTrip >= 0 && steady };
   // The first write was confirmed, so a correction not confirmed (or not sent,
   // past 2099) leaves the clock set, and the read-back says how well; one
   // another unit confirmed does not.
@@ -673,9 +683,8 @@ async function writeTime(
       return e instanceof NotSentError ? 0 : -1;
     }
   );
-  const final = await readBack();
-  const fixHeld = stopwatch(clock, fixStart).stop().trip >= 0;
-  return { time: withBefore(final), sure: fixTrip >= 0 && fixHeld };
+  const final = await readBack(fixStart);
+  return { time: withBefore(final.t), sure: fixTrip >= 0 && final.steady };
 }
 
 /** Read the clock of the station in the USB port. */

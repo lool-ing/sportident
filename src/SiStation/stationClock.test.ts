@@ -2240,24 +2240,50 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
-  test('a step during a read-back redo not kept: no correction', async () => {
-    // The read-back takes 310 ms, its redo 140 ms with the computer's clock
-    // stepping 120 ms ahead, the next 40 ms: that one is kept.
-    let ahead = 0; // the steady clock minus the computer's clock
-    const legs = [0, 155, 10, 20];
-    const s = linkedStation(
-      (c, n) => {
+  test('a step in a read-back redo not kept: no correction', async () => {
+    // The read-back takes 300 ms; its redos step the computer's clock by `steps`
+    // ms each; the next read takes 40 ms and is kept; the unit check after it
+    // steps by `check` ms. Without a step the station would be corrected.
+    const station = (steps: number[], check = 0) => {
+      let ahead = 0; // the steady clock minus the computer's clock
+      const leg = (c: number, n: number) =>
+        c !== GET_TIME ? 4 : n === 1 ? 150 : n - 2 < steps.length ? 10 : 20;
+      const s = linkedStation((c, n) => {
         if (c === SET_MS) return 4;
         if (c === SET_TIME) return 125;
-        if (c !== GET_TIME) return 4;
-        if (n === 2) return ((ahead -= 120), 10 + 120);
-        return legs[n] ?? 4;
-      },
-      (c, n) => (c === GET_TIME ? (legs[n] ?? 4) : 4)
+        const step = c === GET_TIME ? steps[n - 2] : c === GET_SYS_VAL && n === 2 ? check : 0;
+        if (step === undefined || step === 0) return leg(c, n);
+        ahead -= step;
+        return leg(c, n) + step;
+      }, leg);
+      return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + ahead } });
+    };
+    for (const [steps, check] of [
+      [[120], 0],
+      [[16], -8], // undone in part by the check
+      [[120, -120], 0], // undone in full
+    ] as const) {
+      const s = station([...steps], check);
+      await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), s.options);
+      assert.equal(s.ahead.length, 1, `${steps} then ${check}`);
+    }
+  });
+
+  test('the read-back is approved on one reading of the clocks, within its error handling', async () => {
+    // The computer's clock fails on its second read after the read-back's unit check.
+    let calls = -1;
+    const s = linkedStation(
+      () => 4,
+      (c, n) => ((calls = c === GET_SYS_VAL && n === 2 ? 0 : calls), 4)
     );
+    const now = () => {
+      if (calls >= 0 && ++calls === 2) throw new Error('clock failed');
+      return s.clock;
+    };
     await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
       ...s.options,
-      elapsed: () => s.clock + ahead,
+      now,
+      elapsed: () => s.clock,
     });
     assert.equal(s.ahead.length, 1);
   });
@@ -2625,7 +2651,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       // The pause falls in the reading that starts a write, the step in the one at its reply.
       for (const [pauseAfter, stepAt, written] of [
         [[GET_SYS_VAL, 1, 0], [SET_TIME, 0], 1],
-        [[GET_SYS_VAL, 2, 2], [SET_TIME, 1], 2],
+        [[GET_SYS_VAL, 2, 1], [SET_TIME, 1], 2],
       ] as const) {
         const s = pauseThenStep([...pauseAfter], [...stepAt]);
         const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
