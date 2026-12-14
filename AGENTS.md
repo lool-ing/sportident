@@ -33,6 +33,16 @@ the file headers below.
   "Releasing" below. The first publish with provenance needs the GitHub
   repository to be public.
 
+## Agent identity
+
+Claude Code sessions in this repo commit and push as `lool-agent[bot]` with a
+short-lived GitHub App token, set up outside the repo. Don't change
+`user.name`/`user.email`, the remote URL or the gh login to get around it.
+The app cannot change `.github/workflows/`: a push that touches it is
+rejected, so leave workflow changes to Jonas. `gh` commands that need a user
+account (`gh api user`, `--assignee @me`) fail with the app token. Releases
+and version tags are Jonas's: only an admin can create a `v*` tag.
+
 ## Releasing
 
 The version and `CHANGELOG.md` come from the Conventional Commits on `main`
