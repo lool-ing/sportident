@@ -166,9 +166,12 @@ export type CoupledSetOptions = CoupledClockOptions & {
   /** Make the station beep once (SIGNAL, count 1) at the end of a set that
    * worked, in the same session: after the last read-back and unit check,
    * and only when every SET_TIME was confirmed, with no step of the
-   * computer's clock while it went. Not a judgement of the offset: that is
-   * in the result. Default false. */
+   * computer's clock while it went. Default false. */
   signal?: boolean;
+  /** Beep only when `abs(offsetMs) + uncertaintyMs` is at most this, the
+   * limit that makes the time good: one decision for beep and time status.
+   * Without it the beep does not judge the offset. */
+  signalWithinMs?: number;
 };
 
 /** An error's message; a value a transport rejected with may not even convert. */
@@ -792,7 +795,9 @@ export async function setCoupledStationTime(
 ): Promise<CoupledSetResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
-  const { expectSerial, signal = false } = options;
+  const { expectSerial, signal = false, signalWithinMs } = options;
+  if (signalWithinMs !== undefined && !(Number.isFinite(signalWithinMs) && signalWithinMs >= 0))
+    throw new RangeError(`signalWithinMs is a limit in ms, not ${signalWithinMs}`);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
@@ -803,7 +808,10 @@ export async function setCoupledStationTime(
     const { time, sure } = await writeTime(send, lead, clock, code, sameUnit, unit);
     const result = { ...time, ...info };
     if (!signal) return result;
-    if (!sure) return { ...result, beep: 'withheld' as const };
+    const good =
+      signalWithinMs === undefined ||
+      Math.abs(time.offsetMs) + time.uncertaintyMs <= signalWithinMs;
+    if (!sure || !good) return { ...result, beep: 'withheld' as const };
     // Once, and whatever comes of it the clock stands: no retry, no write.
     return {
       ...result,

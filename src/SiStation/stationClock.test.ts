@@ -3051,9 +3051,50 @@ describe('station clock, contact, late replies and timing around the write', () 
       });
     });
 
+    test('signalWithinMs: none for a result past the limit, as the time status', async () => {
+      // A set corrected once: |offsetMs| + uncertaintyMs is about 65 ms.
+      for (const [within, beep, sent] of [
+        [undefined, 'confirmed', 1],
+        [500, 'confirmed', 1],
+        [20, 'withheld', 0],
+      ] as const) {
+        const s = lateStation();
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: true,
+          ...(within === undefined ? {} : { signalWithinMs: within }),
+        });
+        const off = Math.abs(t.offsetMs) + t.uncertaintyMs;
+        assert.ok(off > 20 && off < 500, `${off}`);
+        assert.equal(t.beep, beep, `${within}`);
+        assert.equal(signals(s.transport).length, sent, `${within}`);
+        assert.equal(writes(s.transport), 2, `${within}`);
+        assert.deepEqual(s.transport.sent.at(-1), {
+          command: SET_MS,
+          parameters: [proto.P_MS_DIRECT],
+        });
+      }
+    });
+
+    test('signalWithinMs that is no limit throws before anything is sent', async () => {
+      for (const within of [-1, NaN, Infinity]) {
+        const s = lateStation();
+        await assert.rejects(
+          setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+            ...s.options,
+            signal: true,
+            signalWithinMs: within,
+          }),
+          RangeError,
+          `${within}`
+        );
+        assert.equal(s.transport.sent.length, 0, `${within}`);
+      }
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
-      const options: { signal?: boolean } = {
+      const options: { signal?: boolean; signalWithinMs?: number } = {
         ...s.options,
         signal: false,
       };
@@ -3061,6 +3102,16 @@ describe('station clock, contact, late replies and timing around the write', () 
       options.signal = true;
       assert.equal((await set).beep, undefined);
       assert.equal(signals(s.transport).length, 0);
+      // The limit too: a beep withheld for it.
+      const late = lateStation();
+      const limited = { ...late.options, signal: true, signalWithinMs: 20 };
+      const t = setCoupledStationTime(
+        new SiMainStation(late.transport),
+        new Date(late.clock),
+        limited
+      );
+      limited.signalWithinMs = 500;
+      assert.equal((await t).beep, 'withheld');
     });
 
     test('a lost or wrong signal reply: the clock is set, no more F9 or F6', async () => {
