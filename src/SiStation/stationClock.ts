@@ -88,6 +88,8 @@ interface Clock {
   now: () => number;
   elapsed: () => number;
   offsetMin: number | undefined;
+  /** The last reading taken on it. */
+  last?: Reading;
 }
 
 /** Throws before anything is sent when `offsetMin` is no offset. */
@@ -104,17 +106,23 @@ const SETTLED = `the computer's clock stepped before the read was approved: no o
 /** More than this between the two clocks over a round trip: `now` stepped. */
 const STEPPED_MS = 10;
 
-/** The computer's clock, read between two reads of the steady clock. */
+/** The computer's clock, read between two reads of the steady clock;
+ * `steps`: how many steps were seen so far, each between two readings in a row
+ * (or within one), so none goes unseen in a gap between round trips. */
 interface Reading {
   at: number;
   lo: number;
   hi: number;
+  steps: number;
 }
 
-const reading = ({ now, elapsed }: Clock): Reading => {
-  const lo = elapsed();
-  const at = now();
-  return { at, lo, hi: elapsed() };
+const reading = (clock: Clock): Reading => {
+  const lo = clock.elapsed();
+  const at = clock.now();
+  const r = { at, lo, hi: clock.elapsed(), steps: clock.last?.steps ?? 0 };
+  if (r.hi < r.lo || (clock.last && span(clock.last, r) < 0)) r.steps++;
+  clock.last = r;
+  return r;
 };
 
 /** Steady ms from `a` to `b` (at most), or -1 unless the computer's clock
@@ -226,9 +234,11 @@ export class ClockReadBackError extends Error {
   }
 }
 
-/** A coupled get read the unit, but its clock gave no offset: one never set
- * (month 0), or a read the computer's clock stepped during, or after until it
- * was approved. `cause` says which. The unit is as read first, then checked. */
+/** A coupled get read the unit, but its clock gave no offset: a reply with
+ * no time in it (a clock never set, month 0, or one that does not decode), or
+ * a read the computer's clock stepped during, or after until it was approved.
+ * `cause` says which. The unit is as read first, then checked: a failed check
+ * throws its own error instead. */
 export class ClockUnreadableError extends Error {
   readonly stationCode: number;
   readonly serialNumber: number;
@@ -326,6 +336,8 @@ interface Sample {
    * request, until now or `reading`: a pause between the two clock reads at
    * the reply hides no step. */
   held: (reading?: Reading) => boolean;
+  /** The reading that timed the reply. */
+  reply: Reading;
 }
 
 const trip = (s: Sample): number => s.trip;
@@ -350,7 +362,14 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
     const fromReply = since.stop(end);
     return fromReply.trip >= 0 && request.stop(fromReply).trip >= 0;
   };
-  return { frame, receivedAt: stopped.at, trip: stopped.trip, retried: attempts > 1, held };
+  return {
+    frame,
+    receivedAt: stopped.at,
+    trip: stopped.trip,
+    retried: attempts > 1,
+    held,
+    reply: stopped,
+  };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
@@ -364,10 +383,8 @@ async function quickSample(
   clock: Clock,
   code?: number,
   strict = false
-): Promise<Sample & { stepped: boolean }> {
+): Promise<Sample> {
   let best = await sample(send, clock, strict);
-  // A step seen in any read, kept or not: the clock is not to be trusted over the whole.
-  let stepped = trip(best) < 0;
   // Every reply, not only the quickest kept, must come from one station.
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
@@ -389,10 +406,9 @@ async function quickSample(
     check(next);
     last = next;
     // A redo the computer's clock stepped during times nothing: it is not kept.
-    if (trip(next) < 0) stepped = true;
-    else if (trip(next) < trip(best)) best = next;
+    if (trip(next) >= 0 && trip(next) < trip(best)) best = next;
   }
-  return { ...best, stepped };
+  return best;
 }
 
 /** The 7 time bytes for instant `ms` at UTC + `offsetMin` (date2arr's layout). */
@@ -508,7 +524,7 @@ async function checkUnit(
  * says whether the computer's clock has held since that read's reply. */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number) => {
   const s = await quickSample(send, clock, code);
-  return { t: decode(s, clock.offsetMin), held: s.held, stepped: s.stepped };
+  return { t: decode(s, clock.offsetMin), held: s.held, reply: s.reply };
 };
 
 /** A time the station cannot hold, found before it was sent. */
@@ -543,10 +559,15 @@ async function writeOnce(
   lead: number,
   clock: Clock,
   code: number,
-  from?: Reading
+  from?: Reading,
+  since?: Reading
 ): Promise<number> {
   const { offsetMin } = clock;
-  const watch = stopwatch(clock, from);
+  const start = from ?? reading(clock);
+  // Sent only if the computer's clock held since `since`, its own reading included.
+  if (since !== undefined && span(since, start) < 0)
+    throw new Error(`the computer's clock stepped before SET_TIME: not sent`);
+  const watch = stopwatch(clock, start);
   const sentAt = watch.startedAt;
   assertHolds(sentAt + lead, offsetMin);
   const parameters =
@@ -617,8 +638,11 @@ async function writeTime(
     if ('t' in read && failed.length === 0) {
       const end = reading(clock);
       if (read.held(end)) {
-        const steady = !read.stepped && (since === undefined || span(since, end) >= 0);
-        return { t: read.t, steady };
+        // No step seen from `since` on, in any gap, nor over the whole.
+        const steady =
+          since === undefined ||
+          (end.steps === since.steps && span(since, read.reply) >= 0 && span(since, end) >= 0);
+        return { t: read.t, steady, end };
       }
       failed.push(new Error(SETTLED));
     }
@@ -657,7 +681,7 @@ async function writeTime(
     }
   );
   // Not steady from the write on: a step would pass for the write's error.
-  const { t: back, steady } = await readBack(start);
+  const { t: back, steady, end } = await readBack(start);
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
@@ -675,15 +699,15 @@ async function writeTime(
   // The first write was confirmed, so a correction not confirmed (or not sent,
   // past 2099) leaves the clock set, and the read-back says how well; one
   // another unit confirmed does not.
-  const fixStart = reading(clock);
-  const fixTrip = await writeOnce(send, lead + ahead - error, clock, station, fixStart).catch(
+  const fixTrip = await writeOnce(send, lead + ahead - error, clock, station, undefined, end).catch(
     (e: unknown) => {
       if (e instanceof OtherStationError) return unknown(e);
-      // Not sent at all (past 2099) is no write left unconfirmed.
+      // Not sent past 2099 is no write left unsure; not sent for a step is.
       return e instanceof NotSentError ? 0 : -1;
     }
   );
-  const final = await readBack(fixStart);
+  // Steady from the first read-back's approval: the correction's whole window.
+  const final = await readBack(end);
   return { time: withBefore(final.t), sure: fixTrip >= 0 && final.steady };
 }
 
