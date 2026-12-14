@@ -87,7 +87,7 @@ function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
 }
 
 /** A read is approved only after its unit check: the computer's clock must
- * not have stepped from the start of the read until then. */
+ * not have stepped from the read's reply until then. */
 const SETTLED = `the computer's clock stepped before the read was checked: no offset to show`;
 
 /** More than this between the two clocks over a round trip: `now` stepped. */
@@ -228,6 +228,8 @@ interface Sample {
    * replies match on the command only); -1 when the computer's clock stepped. */
   trip: number;
   retried: boolean;
+  /** Started as the reply came: whether the computer's clock held since. */
+  since: ReturnType<typeof stopwatch>;
 }
 
 const trip = (s: Sample): number => s.trip;
@@ -245,7 +247,7 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
     once
   );
   const { at, trip } = (watch ?? stopwatch(clock)).stop();
-  return { frame, receivedAt: at, trip, retried: attempts > 1 };
+  return { frame, receivedAt: at, trip, retried: attempts > 1, since: stopwatch(clock) };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
@@ -396,9 +398,12 @@ async function checkUnit(
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
 }
 
-/** The clock, from the quickest of up to 4 reads (see quickSample). */
-const readQuick = async (send: CoupledSend, clock: Clock, code?: number): Promise<StationTime> =>
-  decode(await quickSample(send, clock, code), clock.offsetMin);
+/** The clock, from the quickest of up to 4 reads (see quickSample); `held`
+ * says whether the computer's clock has held since that read's reply. */
+const readQuick = async (send: CoupledSend, clock: Clock, code?: number) => {
+  const s = await quickSample(send, clock, code);
+  return { t: decode(s, clock.offsetMin), held: () => s.since.stop().trip >= 0 };
+};
 
 /** A time the station cannot hold, found before it was sent. */
 class NotSentError extends RangeError {}
@@ -492,17 +497,13 @@ async function writeTime(
   const rank = (e: unknown) =>
     e instanceof StationChangedError ? 2 : e instanceof OtherStationError ? 1 : 0;
   const verifiedRead = async () => {
-    const watch = stopwatch(clock);
-    const read = await readQuick(send, clock, station).then(
-      (t) => ({ t }),
-      (error: unknown) => ({ error })
-    );
+    const read = await readQuick(send, clock, station).catch((error: unknown) => ({ error }));
     const failed = await sameUnit(true).then(
       (): unknown[] => [],
       (e: unknown) => [e]
     );
     if ('t' in read && failed.length === 0) {
-      if (watch.stop().trip >= 0) return read.t;
+      if (read.held()) return read.t;
       failed.push(new Error(SETTLED));
     }
     if ('error' in read) failed.unshift(read.error);
@@ -571,7 +572,7 @@ export async function getStationTime(
   options: ClockOptions = {}
 ): Promise<StationTime> {
   const clock = clockOf(options);
-  return oneAtATime(station, async () => readQuick(await direct(station), clock));
+  return oneAtATime(station, async () => (await readQuick(await direct(station), clock)).t);
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
@@ -601,10 +602,9 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const watch = stopwatch(clock);
-    const t = await readQuick(send, clock, code);
+    const { t, held } = await readQuick(send, clock, code);
     await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
-    if (watch.stop().trip < 0) throw new Error(SETTLED);
+    if (!held()) throw new Error(SETTLED);
     return { ...t, ...info };
   });
 }
