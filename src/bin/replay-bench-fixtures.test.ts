@@ -12,7 +12,8 @@
 //      emitted one.
 //
 // This test calls the EXPORTED replayFixture against each of the four
-// committed bench fixtures and asserts `matches: true`. Distinct from
+// committed bench fixtures, and the synthetic si5-series1 fixture, and asserts
+// `matches: true`. Distinct from
 // integration/benchReplay.test.ts (which uses an inline mini-replay engine
 // and filters out connection_changed events) — that test catches wire-event
 // regressions; THIS test catches production --replay regressions.
