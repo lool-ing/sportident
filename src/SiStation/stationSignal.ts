@@ -70,8 +70,8 @@ export async function signalCoupled(
   return withCoupledStation(station, options, async (send) => {
     const [time = []] = await send({ command: proto.cmd.GET_TIME, parameters: [] }, true);
     // CN1 CN0 and 7 time bytes; the time itself need not be valid.
-    if (time.length !== 11 || time[1] !== 9)
-      throw new Error(`GET_TIME reply is not 9 bytes: ${hex(time)}`);
+    if (time[0] !== proto.cmd.GET_TIME || time.length !== 11 || time[1] !== 9)
+      throw new Error(`no 9-byte GET_TIME reply: ${hex(time)}`);
     await beep(send, count, codeOf(time));
   });
 }

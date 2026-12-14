@@ -3135,6 +3135,56 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
     });
 
+    test('a reply of the other clock command: no SIGNAL', async () => {
+      // Not through the multiplexer, which matches replies by their command:
+      // `[command, nth]` is answered with the other clock command's reply.
+      const loose = ([swap, at]: [number, number]) => {
+        const sent: number[] = [];
+        const station: ISiStation = {
+          sendMessage(m) {
+            if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+            const { command, parameters: p } = m;
+            const nth = sent.filter((c) => c === command).length;
+            sent.push(command);
+            if (command === SET_MS) return Promise.resolve([[command, 3, 0x00, 0x1f, p[0]!]]);
+            if (command === GET_SYS_VAL)
+              return Promise.resolve([memoryOf(31, 101, p).slice(1, -3)]);
+            if (command === SIGNAL) return Promise.resolve([[command, 3, 0x00, 0x1f, p[0]!]]);
+            const as =
+              command === swap && nth === at
+                ? command === SET_TIME
+                  ? GET_TIME
+                  : SET_TIME
+                : command;
+            const time = command === SET_TIME ? p : SAT_PM_BYTES;
+            return Promise.resolve([[as, 9, 0x00, 0x1f, ...time]]);
+          },
+        };
+        return { station, sent };
+      };
+      // [the reply swapped, SET_TIME sent, error]
+      const cases: [[number, number], number, new (...a: never[]) => Error][] = [
+        [[GET_TIME, 0], 0, Error],
+        [[SET_TIME, 0], 1, ClockWriteUnknownError],
+        [[GET_TIME, 1], 1, ClockReadBackError],
+      ];
+      for (const [swap, written, error] of cases) {
+        const { station, sent } = loose(swap);
+        await assert.rejects(
+          setCoupledStationTime(station, SAT_PM, {
+            ...fast,
+            now: () => SAT_PM.getTime(),
+            signal: true,
+          }),
+          error,
+          `${swap}`
+        );
+        assert.equal(sent.filter((c) => c === SET_TIME).length, written, `${swap}`);
+        assert.ok(!sent.includes(SIGNAL), `${swap}`);
+        assert.equal(sent.at(-1), SET_MS, `${swap}`);
+      }
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean; signalWithinMs?: number } = {

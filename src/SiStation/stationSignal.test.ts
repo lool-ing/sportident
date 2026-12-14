@@ -12,6 +12,7 @@ import { render } from '../siProtocol.ts';
 import { NakError } from '../transport/errors.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
+import type { ISiStation } from './ISiStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import { signal, signalCoupled } from './stationSignal.ts';
 
@@ -223,6 +224,27 @@ describe('station signal', () => {
     assert.ok(failures[0] instanceof NakError, String(failures[0]));
     const { SET_MS, GET_TIME, SIGNAL } = proto.cmd;
     assert.deepEqual(commands(transport), [SET_MS, GET_TIME, GET_TIME, SIGNAL, SET_MS]);
+  });
+
+  test('a coupled clock read answered with another command: no SIGNAL', async () => {
+    // Not through the multiplexer, which matches replies by their command.
+    const sent: number[] = [];
+    const loose: ISiStation = {
+      sendMessage(m) {
+        if (!('command' in m)) return Promise.reject(new Error('unexpected'));
+        sent.push(m.command);
+        const { SET_MS, GET_TIME, SET_TIME } = proto.cmd;
+        if (m.command === SET_MS)
+          return Promise.resolve([[SET_MS, 3, 0x00, 0x1f, m.parameters[0]!]]);
+        // A SET_TIME reply of the length of a GET_TIME one.
+        if (m.command === GET_TIME)
+          return Promise.resolve([[SET_TIME, 9, 0x00, 0x1f, 26, 12, 12, 0x0d, 0x0f, 0x43, 0x80]]);
+        return Promise.resolve([[m.command, 3, 0x00, 0x1f, m.parameters[0]!]]);
+      },
+    };
+    await assert.rejects(signalCoupled(loose, 1, fast), /GET_TIME/);
+    assert.ok(!sent.includes(proto.cmd.SIGNAL));
+    assert.equal(sent.at(-1), proto.cmd.SET_MS);
   });
 
   test('sends only SET_MS, GET_TIME and SIGNAL; coupled ends in direct mode', async () => {

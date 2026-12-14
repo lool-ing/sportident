@@ -316,8 +316,11 @@ const MAX_AHEAD_MS = 75;
  * station's reply takes some 25 ms back, as measured through a BSM8. */
 const CORRECT_ABOVE_MS = 30;
 
-/** A GET_TIME or SET_TIME reply: [cmd, 9, CN1, CN0, 7 time bytes], no more. */
-const isTimeReply = (frame: number[]): boolean => frame.length === 11 && frame[1] === 9;
+/** A reply to `command`, GET_TIME or SET_TIME: [cmd, 9, CN1, CN0, 7 time
+ * bytes], no more. The command too: a station adapter other than the
+ * multiplexer need not match replies by it. */
+const isTimeReply = (frame: number[], command: number): boolean =>
+  frame[0] === command && frame.length === 11 && frame[1] === 9;
 
 /** The code number (CN1 CN0) a reply comes from. */
 const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
@@ -404,7 +407,7 @@ async function quickSample(
       station ??= codeOf(s.frame);
       assertStation(station, codeOf(s.frame), 'GET_TIME');
     }
-    if (strict && !isTimeReply(s.frame))
+    if (strict && !isTimeReply(s.frame, proto.cmd.GET_TIME))
       throw new Error(`station sent no valid time: ${hex(s.frame)}`);
   };
   check(best);
@@ -454,7 +457,7 @@ function fromStation(bytes: number[], offsetMin: number): Date | undefined {
 function decode({ frame, receivedAt, trip }: Sample, offsetMin: number | undefined): StationTime {
   // Not a measurement: the offset is not good to ± the round trip.
   if (trip < 0) throw new Error(`the computer's clock stepped during the read: no offset to show`);
-  const bytes = isTimeReply(frame) ? frame.slice(4) : [];
+  const bytes = isTimeReply(frame, proto.cmd.GET_TIME) ? frame.slice(4) : [];
   // arr2date does not check the seconds against the half day.
   const halfDayOk = bytes.length === 7 && ((bytes[4]! << 8) | bytes[5]!) < SI_TIME_CUTOFF;
   let time = !halfDayOk
@@ -589,7 +592,8 @@ async function writeOnce(
   const [reply = []] = await send({ command: proto.cmd.SET_TIME, parameters }, false, true);
   // The code first: a reply of any length from another unit means it took the write.
   if (reply.length >= 4) assertStation(code, codeOf(reply), 'SET_TIME');
-  if (!isTimeReply(reply)) throw new Error(`SET_TIME reply is not 9 bytes: ${hex(reply)}`);
+  if (!isTimeReply(reply, proto.cmd.SET_TIME))
+    throw new Error(`no 9-byte SET_TIME reply: ${hex(reply)}`);
   return watch.stop().trip;
 }
 
@@ -621,7 +625,8 @@ async function writeTime(
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
   const first = await quickSample(send, clock, code, true);
-  if (!isTimeReply(first.frame)) throw new Error(`station sent no valid time: ${hex(first.frame)}`);
+  if (!isTimeReply(first.frame, proto.cmd.GET_TIME))
+    throw new Error(`station sent no valid time: ${hex(first.frame)}`);
   const station = codeOf(first.frame);
   let before: StationTime | undefined;
   try {
