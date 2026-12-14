@@ -1779,9 +1779,19 @@ describe('station clock, contact, late replies and timing around the write', () 
     // The unit is checked first: its serial number came again.
     assert.equal(commands(transport).filter((c) => c === GET_SYS_VAL).length, 2);
     const s = steppedOn(GET_SYS_VAL, 1, 1000);
-    await assert.rejects(
-      getCoupledStationTime(new SiMainStation(s.transport), s.options),
-      ClockUnreadableError
+    const stepped: unknown = await getCoupledStationTime(
+      new SiMainStation(s.transport),
+      s.options
+    ).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(stepped instanceof ClockUnreadableError, String(stepped));
+    assert.match(stepped.message, /stepped/);
+    // The fake memory's own unit.
+    assert.deepEqual(
+      [stepped.stationCode, stepped.serialNumber, stepped.mode],
+      [31, 505050, CONFIG[0x71]]
     );
   });
 
