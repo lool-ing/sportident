@@ -150,27 +150,45 @@ Other entry points, all exported from the package root:
   returns its read-back, as
   the first write was. Each write's time is checked before it is sent: a
   first one past 2099 throws a `RangeError`, a correction past it is not
-  sent.
+  sent. `setCoupledStationTime(station, date, { signal: true })` also
+  makes the station beep once, in the same session: after the last
+  read-back and unit check, before direct mode is restored, and only when
+  every SET_TIME sent was confirmed, with no step of the computer's clock
+  (nor a reading of it that failed or gave no number) from a write until
+  its read-back was approved. The result's `beep` says how it went:
+  `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the station may
+  have beeped) or `withheld` (no SIGNAL). With `signalWithinMs` it beeps
+  only when `abs(offsetMs) + uncertaintyMs` is at most that, the same
+  limit that makes the time good; without it the beep does not judge the
+  offset. A `signalWithinMs` that is not a finite number of ms, 0 or more,
+  throws a `RangeError`, and a `signal` that is not a boolean a
+  `TypeError`, before anything is sent. SIGNAL is sent once; whatever comes of it, the clock result
+  stands and nothing is written again. A set that throws sends no SIGNAL;
+  when only restoring direct mode failed, `ReaderModeUnknownError`'s
+  `operation` holds the set's result, with `beep`.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 - `signal(station, count)` makes the station in the USB port beep `count`
   times (1-255); `signalCoupled(station, count)` makes a coupled station
-  beep. It reads the coupled station's clock first: an asleep station
-  throws `CoupledStationAsleepError` and gets no SIGNAL. SIGNAL is sent
-  once, never retried: without a reply the call throws, though the station
-  may have beeped. The station is expected to answer with
-  the count after its code number (`F9 03 CN1 CN0 count`, as sportident.js
-  reads it); any other reply throws. A coupled SIGNAL answered with
-  another station code than the clock read throws too, but only after the
-  SIGNAL went out, and another unit with the same code goes unnoticed: a
-  beep is no proof that the unit whose clock was just set is the one on
-  the reader. A beep after a verified set, in the same session, is planned
-  in [#26](https://github.com/lool-ing/sportident/issues/26). Seen on
-  hardware: one beep from a BSM8 in the USB port and BSF9 units coupled
-  (the replies only), two
-  heard from a BSM8 in the USB port, and three heard with a BSF9 coupled on
-  it (which of the two sounded was not certain). Other counts and models
-  are untried.
+  beep. It reads the coupled station's clock first, or with
+  `{ expectSerial }` its serial number, and again right before SIGNAL:
+  another unit, even one with the same code, then throws
+  `StationChangedError` (`wrote: false`) and gets no SIGNAL, so the unit
+  chosen is the one that beeps. Either way an asleep
+  station throws `CoupledStationAsleepError` and gets no SIGNAL. SIGNAL is
+  sent once, never retried: without a reply the call throws, though the
+  station may have beeped. The station is expected to answer with the
+  count after its code number (`F9 03 CN1 CN0 count`, as sportident.js
+  reads it); any other reply throws. A coupled SIGNAL answered with another
+  station code than the read throws too, but only after the SIGNAL went
+  out; a unit swapped right after the check cannot be ruled out. For a beep
+  after a clock set, use `signal` on `setCoupledStationTime`, above: it
+  beeps in the same session once the set is checked. `expectSerial` here
+  and the beep after a set are tried against simulated replies only. Seen
+  on hardware: one beep from a BSM8 in the USB port and BSF9 units coupled
+  (the replies only), two heard from a BSM8 in the USB port, and three
+  heard with a BSF9 coupled on it (which of the two sounded was not
+  certain). Other counts and models are untried.
 
 ## Raw pages
 

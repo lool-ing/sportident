@@ -11,13 +11,8 @@
 
 import { proto } from '../constants.ts';
 import type { ISiStation } from './ISiStation.ts';
-import {
-  oneAtATime,
-  withCoupledStation,
-  type CoupledReadOptions,
-  type CoupledSend,
-} from './readBackup.ts';
-import { direct } from './stationClock.ts';
+import { direct, oneAtATime, withCoupledStation, type CoupledReadOptions } from './readBackup.ts';
+import { beep, checkUnit, readInfo, StationChangedError } from './stationClock.ts';
 
 /** Throws before anything is sent when `count` does not fit the byte. */
 function checkCount(count: number): void {
@@ -29,28 +24,6 @@ const hex = (bytes: number[]): string =>
   bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
 const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
 
-/** SIGNAL, once, and its reply [F9, 03, CN1, CN0, count], from station
- * `code` when given. Not retried: each attempt the station gets beeps. */
-async function beep(send: CoupledSend, count: number, code?: number): Promise<void> {
-  const [reply = []] = await send(
-    { command: proto.cmd.SIGNAL, parameters: [count] },
-    false,
-    true
-  ).catch((e: unknown) => {
-    throw new Error(`no reply to SIGNAL, though the station may have beeped`, { cause: e });
-  });
-  if (reply[0] !== proto.cmd.SIGNAL || reply.length !== 5 || reply[1] !== 3 || reply[4] !== count)
-    throw new Error(
-      `the SIGNAL reply does not carry the count ${count}, though the station may have ` +
-        `beeped: ${hex(reply)}`
-    );
-  // A station put on the reader after the clock read: its beep is not this one's.
-  if (code !== undefined && codeOf(reply) !== code)
-    throw new Error(
-      `station ${codeOf(reply)} answered SIGNAL, not station ${code}: was it swapped?`
-    );
-}
-
 /** Make the station in the USB port beep `count` times (1-255). */
 export async function signal(station: ISiStation, count = 1): Promise<void> {
   checkCount(count);
@@ -58,20 +31,32 @@ export async function signal(station: ISiStation, count = 1): Promise<void> {
 }
 
 /** Make a station coupled on top of the one in the USB port beep `count`
- * times. Its clock is read first, so an asleep station throws
- * CoupledStationAsleepError and the link is in step before SIGNAL, which is
- * sent once. A SIGNAL answered by another station than the clock read throws. */
+ * times. With `expectSerial`, its serial number is read first: another unit,
+ * even with the same code, throws StationChangedError (wrote: false) and gets
+ * no SIGNAL. Without, its clock is read first. Either way an asleep station
+ * throws CoupledStationAsleepError, and SIGNAL is sent once; one answered by
+ * another station code than the read throws, after the SIGNAL went out. */
 export async function signalCoupled(
   station: ISiStation,
   count = 1,
-  options: CoupledReadOptions = {}
+  options: CoupledReadOptions & { expectSerial?: number } = {}
 ): Promise<void> {
   checkCount(count);
+  const { expectSerial } = options;
   return withCoupledStation(station, options, async (send) => {
+    if (expectSerial !== undefined) {
+      const { code, serialNumber } = await readInfo(send);
+      if (serialNumber !== expectSerial)
+        throw new StationChangedError(expectSerial, serialNumber, false, undefined, code);
+      // Again, on its own read sent once: a late reply to a retried first
+      // read can come from a unit taken off the reader since.
+      await checkUnit(send, { code, serialNumber }, false);
+      return beep(send, count, code);
+    }
     const [time = []] = await send({ command: proto.cmd.GET_TIME, parameters: [] }, true);
     // CN1 CN0 and 7 time bytes; the time itself need not be valid.
-    if (time.length !== 11 || time[1] !== 9)
-      throw new Error(`GET_TIME reply is not 9 bytes: ${hex(time)}`);
+    if (time[0] !== proto.cmd.GET_TIME || time.length !== 11 || time[1] !== 9)
+      throw new Error(`no 9-byte GET_TIME reply: ${hex(time)}`);
     await beep(send, count, codeOf(time));
   });
 }
