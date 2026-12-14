@@ -2966,6 +2966,23 @@ describe('station clock, contact, late replies and timing around the write', () 
       assert.deepEqual([signals(redo.transport).length, writes(redo.transport)], [0, 1]);
     });
 
+    test('a correction past 2099 is no write left unsure: the beep goes', async () => {
+      // 700 ms before 2100: the first write and its read-back land in 2099, 60 ms
+      // behind; the correction, some 1.2 s on, would not.
+      const s = linkedStation(
+        (c) => (c === SET_MS ? 4 : 125),
+        () => 4,
+        beeped
+      );
+      s.clock = new Date(2099, 11, 31, 23, 59, 59, 300).getTime();
+      const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+        ...s.options,
+        signal: true,
+      });
+      assert.equal(t.beep, 'confirmed');
+      assert.deepEqual([signals(s.transport).length, writes(s.transport)], [1, 1]);
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean } = { ...s.options, signal: false };
