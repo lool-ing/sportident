@@ -1983,6 +1983,38 @@ describe('station clock, contact, late replies and timing around the write', () 
     );
   });
 
+  /** Only `now` given, so `elapsed` is `now` and a reading is three calls of
+   * it. The process pauses 124 ms before the last call of reading `skip` + 1
+   * after `pauseAfter`'s reply; the computer's clock steps back 120 ms right
+   * after the first call that follows `stepAt`'s reply. */
+  const pauseThenStep = (pauseAfter: [number, number, number], stepAt: [number, number]) => {
+    let pauseIn = -1;
+    let stepArmed = false;
+    const s = linkedStation(
+      (c) => (c === SET_MS ? 4 : 125),
+      (c, n) => {
+        if (c === pauseAfter[0] && n === pauseAfter[1]) pauseIn = 3 * pauseAfter[2] + 3;
+        stepArmed ||= c === stepAt[0] && n === stepAt[1];
+        return 4;
+      }
+    );
+    const now = () => {
+      if (pauseIn > 0 && --pauseIn === 0) s.clock += 124;
+      const at = s.clock;
+      if (stepArmed) [stepArmed, s.clock] = [false, s.clock - 120];
+      return at;
+    };
+    return Object.assign(s, { options: { now, sleep: noSleep } });
+  };
+
+  test('only now given: a pause in one reading cannot hide a step back in another', async () => {
+    // The pause falls in the reading that starts the write, the step in the one
+    // at its reply: the write's timing is unsure, so no correction follows.
+    const s = pauseThenStep([GET_SYS_VAL, 1, 0], [SET_TIME, 0]);
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), s.options);
+    assert.equal(s.ahead.length, 1);
+  });
+
   test('a long pause between the clock reads cannot hide a step', async () => {
     // The computer's clock steps 200 ms ahead during a unit check, and the
     // process pauses 194 ms right after its next read of the computer's clock.
@@ -2156,21 +2188,18 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
-  test('a pause at the reply, then a small step: no offset', async () => {
-    // 8 ms pass between the two clock reads at the reply; the computer's clock
-    // then steps back 16 ms during the unit check. Each alone is allowed.
-    const station = (nth: number, check: number) => {
+  test('two small steps, during the read and during its unit check: no offset', async () => {
+    // 8 ms each, within STEPPED_MS alone; 16 ms from the request on.
+    const station = (read: number, check: number) => {
       let ahead = 0; // the steady clock minus the computer's clock
-      let armed = false;
       const s = linkedStation(
-        (c, n) => (c === GET_SYS_VAL && n === check ? ((ahead += 16), 4 - 16) : 4),
-        (c, n) => ((armed ||= c === GET_TIME && n === nth), 4)
+        (c, n) =>
+          (c === GET_TIME && n === read) || (c === GET_SYS_VAL && n === check)
+            ? ((ahead -= 8), 4 + 8)
+            : 4,
+        () => 4
       );
-      const elapsed = () => {
-        if (armed) [armed, s.clock] = [false, s.clock + 8];
-        return s.clock + ahead;
-      };
-      return Object.assign(s, { options: { ...s.options, elapsed } });
+      return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + ahead } });
     };
     const get = station(0, 1);
     await assert.rejects(
