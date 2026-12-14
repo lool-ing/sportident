@@ -1709,6 +1709,33 @@ describe('station clock, contact, late replies and timing around the write', () 
     });
   const onTime = { ...fast, now: () => SAT_PM.getTime() };
 
+  test('the errors of a coupled set carry the unit read first', async () => {
+    const unit = [31, 101, CONFIG[0x71]];
+    const station = (setTime: Reply, getTime: (nth: number) => Reply) =>
+      new FakeTransport((command, parameters, nth) => {
+        if (command === SET_MS) return msReply(parameters);
+        if (command === GET_SYS_VAL) return memoryOf(31, 101, parameters);
+        if (command === SET_TIME) return setTime;
+        if (command === GET_TIME) return getTime(nth);
+        return undefined;
+      });
+    const onTimeRead = frame(GET_TIME, [0x00, 31, ...SAT_PM_BYTES]);
+    const fail = (transport: FakeTransport) =>
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, onTime).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+    // SET_TIME unanswered, and the read-back too.
+    const unknown = await fail(station('silent', (n) => (n === 0 ? onTimeRead : 'silent')));
+    assert.ok(unknown instanceof ClockWriteUnknownError, String(unknown));
+    assert.deepEqual([unknown.stationCode, unknown.serialNumber, unknown.mode], unit);
+    // SET_TIME confirmed, the read-back unanswered.
+    const confirmed = frame(SET_TIME, [0x00, 31, ...SAT_PM_BYTES]);
+    const back = await fail(station(confirmed, (n) => (n === 0 ? onTimeRead : 'silent')));
+    assert.ok(back instanceof ClockReadBackError, String(back));
+    assert.deepEqual([back.stationCode, back.serialNumber, back.mode], unit);
+  });
+
   test('expectSerial: the unit expected is set', async () => {
     const transport = unit101();
     const t = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
@@ -1739,7 +1766,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       (e: unknown) => e
     );
     assert.ok(err instanceof StationChangedError && !err.wrote, String(err));
-    assert.deepEqual([err.serialNumber, err.found], [102, 101]);
+    assert.deepEqual([err.serialNumber, err.found, err.stationCode], [102, 101, 31]);
     assert.deepEqual(transport.sent, [
       { command: SET_MS, parameters: [proto.P_MS_REMOTE] },
       { command: GET_SYS_VAL, parameters: [0x00, 0x80] },
@@ -2194,7 +2221,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       (e: unknown) => e
     );
     assert.ok(err instanceof StationChangedError, String(err));
-    assert.deepEqual([err.serialNumber, err.found], [101, 102]);
+    assert.deepEqual([err.serialNumber, err.found, err.stationCode], [101, 102, 31]);
     assert.doesNotMatch(err.message, /SET_TIME/);
     assert.equal(writes(transport), 0);
   });
