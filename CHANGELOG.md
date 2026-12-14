@@ -13,8 +13,10 @@ before a beep, and backups without old records past the pointer.
 SPORTident's configuration software was seen on hardware sending SIGNAL
 right after a confirmed SET_TIME and before restoring direct mode; the beep
 after a set keeps that order, with the library's read-back and unit check
-in between. The beep after a set, `signalWithinMs` and `expectSerial` on
-`signalCoupled` were tried against simulated replies only. The backup fix
+in between. Tried with Node 26 on a BSF9 coupled through a BSM8 (not a
+BSM7): the beep after a set (one F9 after the last unit check, one beep
+heard), `signalWithinMs: 0` (withheld, silent) and `signalCoupled` with a
+wrong `expectSerial` (`StationChangedError`, silent). The backup fix
 was checked against four recorded station reads (three BSF8, one BSF9),
 whose records match those SPORTident's configuration software showed.
 
@@ -28,8 +30,8 @@ whose records match those SPORTident's configuration software showed.
   set throws before SIGNAL. If only restoring direct mode fails afterwards,
   `ReaderModeUnknownError.operation.value` holds the set's result, `beep`
   included: the clock is set, and the unit may have beeped. The result, a
-  `CoupledSetResult` (exported), has `beep`: `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the
-  station may have beeped) or `withheld`. SIGNAL is sent once, and nothing
+  `CoupledSetResult` (exported), has `beep`: `confirmed`, `unconfirmed`
+  (SIGNAL got no valid reply; the station may have beeped) or `withheld`. SIGNAL is sent once, and nothing
   is written again whatever comes of it. A `signal` that is not a boolean
   throws a `TypeError` before anything is sent.
 - `signalWithinMs`: beep only when `abs(offsetMs) + uncertaintyMs` is at
