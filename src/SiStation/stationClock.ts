@@ -95,21 +95,22 @@ const STEPPED_MS = 10;
 
 /** Starts timing a round trip, from `startedAt` on the computer's clock.
  * `stop()` gives its end on that clock and its length in ms, or -1 when the
- * computer's clock stepped meanwhile: read the end there, not again. */
+ * computer's clock stepped meanwhile: read the end there, not again. Both
+ * ends can be given as readings already taken. */
 function stopwatch(
   { now, elapsed }: Clock,
   from?: { at: number; end: number }
 ): {
   startedAt: number;
-  stop: () => { at: number; end: number; trip: number };
+  stop: (reading?: { at: number; end: number }) => { at: number; end: number; trip: number };
 } {
   const startedAt = from?.at ?? now();
   const start = from?.end ?? elapsed();
   return {
     startedAt,
-    stop: () => {
-      const at = now();
-      const end = elapsed();
+    stop: (reading) => {
+      const at = reading?.at ?? now();
+      const end = reading?.end ?? elapsed();
       const trip = end - start;
       return {
         at,
@@ -242,8 +243,9 @@ interface Sample {
    * replies match on the command only); -1 when the computer's clock stepped. */
   trip: number;
   retried: boolean;
-  /** Started as the reply came: whether the computer's clock held since. */
-  since: ReturnType<typeof stopwatch>;
+  /** Whether the computer's clock has held since the reply, and since the
+   * request: a pause between the two clock reads at the reply hides no step. */
+  held: () => boolean;
 }
 
 const trip = (s: Sample): number => s.trip;
@@ -260,15 +262,15 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
     false,
     once
   );
-  const stopped = (watch ?? stopwatch(clock)).stop();
-  // `since` goes on from the very readings that timed the reply: no gap.
-  return {
-    frame,
-    receivedAt: stopped.at,
-    trip: stopped.trip,
-    retried: attempts > 1,
-    since: stopwatch(clock, stopped),
+  const request = watch ?? stopwatch(clock);
+  const stopped = request.stop();
+  // Goes on from the very readings that timed the reply: no gap.
+  const since = stopwatch(clock, stopped);
+  const held = () => {
+    const end = since.stop();
+    return end.trip >= 0 && request.stop(end).trip >= 0;
   };
+  return { frame, receivedAt: stopped.at, trip: stopped.trip, retried: attempts > 1, held };
 }
 
 /** A sample over LONG_READ_MS (a late reply, a retry) is redone up to 3
@@ -423,7 +425,7 @@ async function checkUnit(
  * says whether the computer's clock has held since that read's reply. */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number) => {
   const s = await quickSample(send, clock, code);
-  return { t: decode(s, clock.offsetMin), held: () => s.since.stop().trip >= 0 };
+  return { t: decode(s, clock.offsetMin), held: s.held };
 };
 
 /** A time the station cannot hold, found before it was sent. */
@@ -548,6 +550,8 @@ async function writeTime(
   // Last before the write: the memory read may have taken a late reply, and
   // a unit can change while the clock is read.
   await sameUnit(false);
+  // Stepped since the first read: `before` is against another clock.
+  if (!first.held()) before = undefined;
   const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch((e: unknown) => {
     if (e instanceof NotSentError) throw e;
     return unknown(e);
@@ -593,7 +597,11 @@ export async function getStationTime(
   options: ClockOptions = {}
 ): Promise<StationTime> {
   const clock = clockOf(options);
-  return oneAtATime(station, async () => (await readQuick(await direct(station), clock)).t);
+  return oneAtATime(station, async () => {
+    const { t, held } = await readQuick(await direct(station), clock);
+    if (!held()) throw new Error(SETTLED);
+    return t;
+  });
 }
 
 /** Set the clock of the station in the USB port to `date` (normally
