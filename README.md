@@ -104,9 +104,10 @@ Other entry points, all exported from the package root:
   the count after its code number (`F9 03 CN1 CN0 count`, as sportident.js
   reads it); any other reply throws, and so does a coupled SIGNAL answered
   by another station than the clock read. Seen on hardware: one beep from
-  a BSM8 in the USB port and BSF9 units coupled (the replies only), and two
-  from a BSM8 in the USB port and three from a coupled BSF9, heard. Other
-  counts and models are untried.
+  a BSM8 in the USB port and BSF9 units coupled (the replies only), two
+  heard from a BSM8 in the USB port, and three heard with a BSF9 coupled on
+  it (which of the two sounded was not certain). Other counts and models
+  are untried.
 
 ## Raw pages
 
