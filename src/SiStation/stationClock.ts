@@ -520,7 +520,7 @@ export async function readInfo(
  * once, so neither can a late reply to a first try. Another serial number or
  * code throws even from a reply too short to use. `wrote`: as in
  * StationChangedError. */
-async function checkUnit(
+export async function checkUnit(
   send: CoupledSend,
   { code, serialNumber }: { code: number; serialNumber: number },
   wrote: boolean

@@ -12,7 +12,7 @@
 import { proto } from '../constants.ts';
 import type { ISiStation } from './ISiStation.ts';
 import { direct, oneAtATime, withCoupledStation, type CoupledReadOptions } from './readBackup.ts';
-import { beep, readInfo, StationChangedError } from './stationClock.ts';
+import { beep, checkUnit, readInfo, StationChangedError } from './stationClock.ts';
 
 /** Throws before anything is sent when `count` does not fit the byte. */
 function checkCount(count: number): void {
@@ -48,6 +48,9 @@ export async function signalCoupled(
       const { code, serialNumber } = await readInfo(send);
       if (serialNumber !== expectSerial)
         throw new StationChangedError(expectSerial, serialNumber, false, undefined, code);
+      // Again, on its own read sent once: a late reply to a retried first
+      // read can come from a unit taken off the reader since.
+      await checkUnit(send, { code, serialNumber }, false);
       return beep(send, count, code);
     }
     const [time = []] = await send({ command: proto.cmd.GET_TIME, parameters: [] }, true);

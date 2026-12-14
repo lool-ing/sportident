@@ -171,9 +171,10 @@ Other entry points, all exported from the package root:
 - `signal(station, count)` makes the station in the USB port beep `count`
   times (1-255); `signalCoupled(station, count)` makes a coupled station
   beep. It reads the coupled station's clock first, or with
-  `{ expectSerial }` its serial number: another unit, even one with the
-  same code, then throws `StationChangedError` (`wrote: false`) and gets no
-  SIGNAL, so the unit chosen is the one that beeps. Either way an asleep
+  `{ expectSerial }` its serial number, and again right before SIGNAL:
+  another unit, even one with the same code, then throws
+  `StationChangedError` (`wrote: false`) and gets no SIGNAL, so the unit
+  chosen is the one that beeps. Either way an asleep
   station throws `CoupledStationAsleepError` and gets no SIGNAL. SIGNAL is
   sent once, never retried: without a reply the call throws, though the
   station may have beeped. The station is expected to answer with the

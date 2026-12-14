@@ -26,6 +26,7 @@ import {
   setCoupledStationTime,
   setStationTime,
 } from './stationClock.ts';
+import { signalCoupled } from './stationSignal.ts';
 
 interface Sent {
   command: number;
@@ -1944,6 +1945,29 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.equal(writes(transport), 0);
     assert.ok(err instanceof StationChangedError, String(err));
     assert.equal(err.wrote, false);
+  });
+
+  test('signalCoupled with expectSerial: a late reply to a retried memory read gets no SIGNAL', async () => {
+    // As above: unit 101's late reply is taken for the retry, while unit 102,
+    // same code, is on the reader. The unit is checked again before SIGNAL.
+    const transport = new FakeTransport((command, parameters, nth) => {
+      if (command === SET_MS) return msReply(parameters);
+      if (command === GET_SYS_VAL) {
+        if (nth === 0) return { afterMs: 150, frame: memoryOf(31, 101, parameters) };
+        return { afterMs: nth === 1 ? 100 : 0, frame: memoryOf(31, 102, parameters) };
+      }
+      if (command === proto.cmd.SIGNAL) return frame(command, [0x00, 31, parameters[0]!]);
+      return undefined;
+    });
+    const options = { ...fast, attemptTimeoutMs: 100, expectSerial: 101 };
+    const err: unknown = await signalCoupled(new SiMainStation(transport), 1, options).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(err instanceof StationChangedError, String(err));
+    assert.deepEqual([err.found, err.wrote], [102, false]);
+    assert.ok(!commands(transport).includes(proto.cmd.SIGNAL));
+    assert.deepEqual(transport.sent.at(-1), { command: SET_MS, parameters: [proto.P_MS_DIRECT] });
   });
 
   test('a malformed clock reply before the write stops the set', async () => {

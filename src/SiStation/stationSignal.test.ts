@@ -247,7 +247,8 @@ describe('station signal', () => {
     test('the unit expected: its serial number is read, then one SIGNAL', async () => {
       const transport = unit(589859);
       await signalCoupled(new SiMainStation(transport), 1, { ...fast, expectSerial: 589859 });
-      assert.deepEqual(commands(transport), [SET_MS, GET_SYS_VAL, SIGNAL, SET_MS]);
+      // The serial number twice: 128 bytes, then 4 sent once, right before SIGNAL.
+      assert.deepEqual(commands(transport), [SET_MS, GET_SYS_VAL, GET_SYS_VAL, SIGNAL, SET_MS]);
       assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
     });
 
