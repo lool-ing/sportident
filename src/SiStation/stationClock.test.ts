@@ -2807,6 +2807,73 @@ describe('station clock, contact, late replies and timing around the write', () 
         }
     });
 
+    test('none after opposite steps between read-back redos, after the correction too', async () => {
+      // Read-back `slow` and its redos take 300, 310 and 40 ms (the last kept);
+      // the computer's clock steps 120 ms ahead between the first two, back
+      // between the last two.
+      for (const [slow, written] of [
+        [1, 1],
+        [2, 2],
+      ] as const) {
+        const legs: Record<number, number> = { [slow]: 150, [slow + 1]: 155, [slow + 2]: 20 };
+        let ahead = 0; // the steady clock minus the computer's clock
+        let nows = -1;
+        let step = 0;
+        const s = linkedStation(
+          (c, n) => (c === SET_MS ? 4 : c === SET_TIME ? 125 : c === GET_TIME ? (legs[n] ?? 4) : 4),
+          (c, n) => {
+            if (c === GET_TIME && (n === slow || n === slow + 1))
+              [nows, step] = [0, n === slow ? 120 : -120];
+            return c === GET_TIME ? (legs[n] ?? 4) : 4;
+          },
+          beeped
+        );
+        // The reply's reading is the first call after it; the next request's, the second.
+        const now = () => {
+          if (nows >= 0 && ++nows === 2)
+            [nows, s.clock, ahead] = [-1, s.clock + step, ahead - step];
+          return s.clock;
+        };
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          now,
+          elapsed: () => s.clock + ahead,
+          signal: true,
+        });
+        assert.equal(t.beep, 'withheld', `read-back ${slow}`);
+        assert.equal(signals(s.transport).length, 0, `read-back ${slow}`);
+        assert.equal(writes(s.transport), written, `read-back ${slow}`);
+        assert.deepEqual(s.transport.sent.at(-1), {
+          command: SET_MS,
+          parameters: [proto.P_MS_DIRECT],
+        });
+      }
+    });
+
+    test('a computer clock that fails as the correction is timed: set, no beep', async () => {
+      // The read-back is approved on the first call after its unit check; the
+      // correction's reading is the second.
+      let nows = -1;
+      const s = linkedStation(
+        (c) => (c === SET_MS ? 4 : c === SET_TIME ? 125 : 4),
+        (c, n) => ((nows = c === GET_SYS_VAL && n === 2 ? 0 : nows), 4),
+        beeped
+      );
+      const now = () => {
+        if (nows >= 0 && ++nows === 2) throw new Error('clock failed');
+        return s.clock;
+      };
+      const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+        ...s.options,
+        now,
+        elapsed: () => s.clock,
+        signal: true,
+      });
+      assert.equal(t.beep, 'withheld');
+      assert.equal(signals(s.transport).length, 0);
+      assert.equal(writes(s.transport), 1);
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean } = { ...s.options, signal: false };
