@@ -2308,6 +2308,34 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.equal(s.ahead.length, 1);
   });
 
+  test('opposite steps between read-back redos: no correction', async () => {
+    // Read-backs of 300, 310 and 40 ms (the last kept). The computer's clock
+    // steps 120 ms ahead between the first two, back between the last two:
+    // no round trip sees it, nor the whole.
+    const legs: Record<number, number> = { 1: 150, 2: 155, 3: 20 };
+    let ahead = 0; // the steady clock minus the computer's clock
+    let nows = -1;
+    let step = 0;
+    const s = linkedStation(
+      (c, n) => (c === SET_MS ? 4 : c === SET_TIME ? 125 : c === GET_TIME ? (legs[n] ?? 4) : 4),
+      (c, n) => {
+        if (c === GET_TIME && (n === 1 || n === 2)) [nows, step] = [0, n === 1 ? 120 : -120];
+        return c === GET_TIME ? (legs[n] ?? 4) : 4;
+      }
+    );
+    // The reply's reading is the first call after it; the next request's, the second.
+    const now = () => {
+      if (nows >= 0 && ++nows === 2) [nows, s.clock, ahead] = [-1, s.clock + step, ahead - step];
+      return s.clock;
+    };
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+      ...s.options,
+      now,
+      elapsed: () => s.clock + ahead,
+    });
+    assert.equal(s.ahead.length, 1);
+  });
+
   test('a pause inside the reading that would time the correction: not sent', async () => {
     // 500 ms pass between the computer's clock and the steady one, in the second
     // reading after the read-back's unit check (the first approves the read-back).
