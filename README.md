@@ -160,7 +160,8 @@ Other entry points, all exported from the package root:
   have beeped) or `withheld` (no SIGNAL). With `signalWithinMs` it beeps
   only when `abs(offsetMs) + uncertaintyMs` is at most that, the same
   limit that makes the time good; without it the beep does not judge the
-  offset. SIGNAL is sent once; whatever comes of it, the clock result
+  offset. A `signalWithinMs` that is not a finite number of ms, 0 or more,
+  throws a `RangeError`. SIGNAL is sent once; whatever comes of it, the clock result
   stands and nothing is written again. A set that throws sends no SIGNAL;
   when only restoring direct mode failed, `ReaderModeUnknownError`'s
   `operation` holds the set's result, with `beep`.

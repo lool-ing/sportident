@@ -58,7 +58,8 @@ export interface CoupledSetResult extends CoupledStationTime, SetStationTimeResu
    * beeped, or another unit did; `withheld`, none was sent, as a SET_TIME
    * (the correction) was not confirmed, or the computer's clock stepped, or a
    * reading of it failed or gave no number, from a write until its read-back
-   * was approved. The clock result stands either way. */
+   * was approved, or the result is past `signalWithinMs`. The clock result
+   * stands either way. */
   beep?: 'confirmed' | 'unconfirmed' | 'withheld';
 }
 
@@ -168,9 +169,10 @@ export type CoupledSetOptions = CoupledClockOptions & {
    * and only when every SET_TIME was confirmed, with no step of the
    * computer's clock while it went. Default false. */
   signal?: boolean;
-  /** Beep only when `abs(offsetMs) + uncertaintyMs` is at most this, the
-   * limit that makes the time good: one decision for beep and time status.
-   * Without it the beep does not judge the offset. */
+  /** With `signal`, beep only when `abs(offsetMs) + uncertaintyMs` is at most
+   * this, the limit that makes the time good: one decision for beep and time
+   * status. Without it the beep does not judge the offset. Anything but a
+   * finite number of ms, 0 or more, throws a RangeError, with `signal` or not. */
   signalWithinMs?: number;
 };
 
