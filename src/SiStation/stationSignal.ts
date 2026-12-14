@@ -4,10 +4,10 @@
 // organiser that the next control can go on the reader. The frame is
 // 02 F9 01 <count> CRC CRC 03. sportident.js expects one reply that carries
 // the count after CN1 CN0: [F9, 03, CN1, CN0, count]. Seen on hardware: one
-// beep from a BSM8 in the USB port and BSF9 units coupled (the replies only),
-// two from a BSM8 in the USB port and three from a coupled BSF9, heard (with
-// the units on top of each other, which one sounded was not certain). Other
-// counts and models are untried.
+// beep from a BSM8 in the USB port and BSF9 units coupled (the replies only);
+// two heard from a BSM8 in the USB port; three heard with a BSF9 coupled on
+// it (which of the two sounded was not certain). Other counts and models are
+// untried.
 
 import { proto } from '../constants.ts';
 import type { ISiStation } from './ISiStation.ts';
