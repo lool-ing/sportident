@@ -112,7 +112,10 @@ function span(a: Reading, b: Reading): number {
   const wall = b.at - a.at;
   const least = b.lo - a.hi;
   const most = b.hi - a.lo;
-  return least < 0 || wall - least > STEPPED_MS || most - wall > STEPPED_MS ? -1 : most;
+  // most < least: a reading whose steady clock went back (`elapsed` is `now`).
+  return least < 0 || most < least || wall - least > STEPPED_MS || most - wall > STEPPED_MS
+    ? -1
+    : most;
 }
 
 /** Starts timing a round trip, from `startedAt` on the computer's clock.
