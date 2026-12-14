@@ -1709,6 +1709,33 @@ describe('station clock, contact, late replies and timing around the write', () 
     });
   const onTime = { ...fast, now: () => SAT_PM.getTime() };
 
+  test('the errors of a coupled set carry the unit read first', async () => {
+    const unit = [31, 101, CONFIG[0x71]];
+    const station = (setTime: Reply, getTime: (nth: number) => Reply) =>
+      new FakeTransport((command, parameters, nth) => {
+        if (command === SET_MS) return msReply(parameters);
+        if (command === GET_SYS_VAL) return memoryOf(31, 101, parameters);
+        if (command === SET_TIME) return setTime;
+        if (command === GET_TIME) return getTime(nth);
+        return undefined;
+      });
+    const onTimeRead = frame(GET_TIME, [0x00, 31, ...SAT_PM_BYTES]);
+    const fail = (transport: FakeTransport) =>
+      setCoupledStationTime(new SiMainStation(transport), SAT_PM, onTime).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+    // SET_TIME unanswered, and the read-back too.
+    const unknown = await fail(station('silent', (n) => (n === 0 ? onTimeRead : 'silent')));
+    assert.ok(unknown instanceof ClockWriteUnknownError, String(unknown));
+    assert.deepEqual([unknown.stationCode, unknown.serialNumber, unknown.mode], unit);
+    // SET_TIME confirmed, the read-back unanswered.
+    const confirmed = frame(SET_TIME, [0x00, 31, ...SAT_PM_BYTES]);
+    const back = await fail(station(confirmed, (n) => (n === 0 ? onTimeRead : 'silent')));
+    assert.ok(back instanceof ClockReadBackError, String(back));
+    assert.deepEqual([back.stationCode, back.serialNumber, back.mode], unit);
+  });
+
   test('expectSerial: the unit expected is set', async () => {
     const transport = unit101();
     const t = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
@@ -1739,7 +1766,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       (e: unknown) => e
     );
     assert.ok(err instanceof StationChangedError && !err.wrote, String(err));
-    assert.deepEqual([err.serialNumber, err.found], [102, 101]);
+    assert.deepEqual([err.serialNumber, err.found, err.stationCode], [102, 101, 31]);
     assert.deepEqual(transport.sent, [
       { command: SET_MS, parameters: [proto.P_MS_REMOTE] },
       { command: GET_SYS_VAL, parameters: [0x00, 0x80] },
@@ -1920,24 +1947,67 @@ describe('station clock, contact, late replies and timing around the write', () 
     return Object.assign(s, { options: { ...s.options, elapsed: () => s.clock + back } });
   };
 
-  test('a pause on the computer between its clock reads stays within the uncertainty', async () => {
-    // Every read of either clock takes 30 ms (a busy or paused process).
+  test('a pause on the computer between its clock reads: no offset beyond the uncertainty', async () => {
+    // Every read of either clock takes 30 ms (a busy or paused process). Such a
+    // pause cannot be told from a step of the computer's clock: no offset.
     for (const get of [getStationTime, getCoupledStationTime]) {
       const s = linkedStation(
         () => 4,
         () => 4
       );
       const slow = () => (s.clock += 30);
-      const t = await get(new SiMainStation(s.transport), {
-        ...s.options,
-        now: slow,
-        elapsed: slow,
-      });
-      assert.ok(
-        Math.abs(t.offsetMs) <= t.uncertaintyMs,
-        `${get.name}: ${t.offsetMs} ± ${t.uncertaintyMs}`
+      await assert.rejects(
+        get(new SiMainStation(s.transport), { ...s.options, now: slow, elapsed: slow }),
+        /stepped/,
+        get.name
       );
     }
+  });
+
+  test('a long pause between the clock reads cannot hide a step', async () => {
+    // The computer's clock steps 200 ms ahead during a unit check, and the
+    // process pauses 194 ms right after its next read of the computer's clock.
+    const station = (check: number) => {
+      let ahead = 0; // the steady clock minus the computer's clock
+      let pause = false;
+      const s = linkedStation(
+        (c, n) => {
+          if (c !== GET_SYS_VAL || n !== check) return 4;
+          pause = true;
+          ahead -= 200;
+          return 204;
+        },
+        () => 4
+      );
+      let paused = false;
+      const now = () => {
+        paused = pause;
+        pause = false;
+        return s.clock;
+      };
+      const elapsed = () => {
+        if (paused) [paused, s.clock] = [false, s.clock + 194];
+        return s.clock + ahead;
+      };
+      return Object.assign(s, { options: { ...s.options, now, elapsed } });
+    };
+    const get = station(1);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(get.transport), get.options),
+      /stepped/
+    );
+    const before = station(1);
+    const t = await setCoupledStationTime(
+      new SiMainStation(before.transport),
+      new Date(before.clock),
+      before.options
+    );
+    assert.equal(t.before, undefined);
+    const back = station(2);
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(back.transport), new Date(back.clock), back.options),
+      ClockReadBackError
+    );
   });
 
   test('a computer clock stepped during the last unit check: no offset, no correction', async () => {
@@ -2151,7 +2221,7 @@ describe('station clock, contact, late replies and timing around the write', () 
       (e: unknown) => e
     );
     assert.ok(err instanceof StationChangedError, String(err));
-    assert.deepEqual([err.serialNumber, err.found], [101, 102]);
+    assert.deepEqual([err.serialNumber, err.found, err.stationCode], [101, 102, 31]);
     assert.doesNotMatch(err.message, /SET_TIME/);
     assert.equal(writes(transport), 0);
   });

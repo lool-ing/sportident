@@ -102,36 +102,42 @@ function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
 const SETTLED = `the computer's clock stepped before the read was checked: no offset to show`;
 
 /** More than this between the two clocks over a round trip: `now` stepped. */
-// shortcut: a pause between the two clock reads of one reading can hide a
-// step of up to about twice this; reading the steady clock on both sides of
-// now() would close that, at the cost of taking such pauses for steps.
 const STEPPED_MS = 10;
+
+/** The computer's clock, read between two reads of the steady clock. */
+interface Reading {
+  at: number;
+  lo: number;
+  hi: number;
+}
+
+const reading = ({ now, elapsed }: Clock): Reading => {
+  const lo = elapsed();
+  const at = now();
+  return { at, lo, hi: elapsed() };
+};
+
+/** Steady ms from `a` to `b` (at most), or -1 unless the computer's clock
+ * surely held within STEPPED_MS: a pause inside a reading counts as a step. */
+function span(a: Reading, b: Reading): number {
+  const wall = b.at - a.at;
+  const least = b.lo - a.hi;
+  const most = b.hi - a.lo;
+  return least < 0 || wall - least > STEPPED_MS || most - wall > STEPPED_MS ? -1 : most;
+}
 
 /** Starts timing a round trip, from `startedAt` on the computer's clock.
  * `stop()` gives its end on that clock and its length in ms, or -1 when the
  * computer's clock stepped meanwhile: read the end there, not again. Both
  * ends can be given as readings already taken. */
 function stopwatch(
-  { now, elapsed }: Clock,
-  from?: { at: number; end: number }
-): {
-  startedAt: number;
-  stop: (reading?: { at: number; end: number }) => { at: number; end: number; trip: number };
-} {
-  const startedAt = from?.at ?? now();
-  const start = from?.end ?? elapsed();
+  clock: Clock,
+  from?: Reading
+): { startedAt: number; stop: (end?: Reading) => Reading & { trip: number } } {
+  const start = from ?? reading(clock);
   return {
-    startedAt,
-    stop: (reading) => {
-      const at = reading?.at ?? now();
-      const end = reading?.end ?? elapsed();
-      const trip = end - start;
-      return {
-        at,
-        end,
-        trip: trip < 0 || Math.abs(at - startedAt - trip) > STEPPED_MS ? -1 : trip,
-      };
-    },
+    startedAt: start.at,
+    stop: (end = reading(clock)) => ({ ...end, trip: span(start, end) }),
   };
 }
 
@@ -165,8 +171,12 @@ const messageOf = (e: unknown): string => {
  */
 export class ClockWriteUnknownError extends Error {
   readonly readBack: StationTime | undefined;
+  /** The unit as a coupled set read it first; none for a direct set. */
+  readonly stationCode: number | undefined;
+  readonly serialNumber: number | undefined;
+  readonly mode: number | undefined;
   /** `readError`: why reading it back failed, for the message. */
-  constructor(cause: unknown, readBack: StationTime | undefined, readError?: unknown) {
+  constructor(cause: unknown, readBack: StationTime | undefined, readError?: unknown, unit?: Unit) {
     super(
       `the station did not confirm SET_TIME, so its clock may or may not be set ` +
         `(${messageOf(cause)}); ` +
@@ -177,7 +187,17 @@ export class ClockWriteUnknownError extends Error {
     );
     this.name = 'ClockWriteUnknownError';
     this.readBack = readBack;
+    this.stationCode = unit?.stationCode;
+    this.serialNumber = unit?.serialNumber;
+    this.mode = unit?.mode;
   }
+}
+
+/** A unit as a coupled call read it first. */
+interface Unit {
+  stationCode: number;
+  serialNumber: number;
+  mode: number;
 }
 
 /** SET_TIME was confirmed, so the clock is set, but reading it back failed:
@@ -186,7 +206,11 @@ export class ClockWriteUnknownError extends Error {
 export class ClockReadBackError extends Error {
   readonly written = true;
   readonly before: StationTime | undefined;
-  constructor(cause: unknown, before: StationTime | undefined) {
+  /** The unit as a coupled set read it first; none for a direct set. */
+  readonly stationCode: number | undefined;
+  readonly serialNumber: number | undefined;
+  readonly mode: number | undefined;
+  constructor(cause: unknown, before: StationTime | undefined, unit?: Unit) {
     super(
       `the station confirmed SET_TIME, but reading the clock back or checking the unit failed ` +
         `(${messageOf(cause)})`,
@@ -194,6 +218,9 @@ export class ClockReadBackError extends Error {
     );
     this.name = 'ClockReadBackError';
     this.before = before;
+    this.stationCode = unit?.stationCode;
+    this.serialNumber = unit?.serialNumber;
+    this.mode = unit?.mode;
   }
 }
 
@@ -207,7 +234,9 @@ export class StationChangedError extends Error {
   readonly found: number;
   /** SET_TIME was sent before the change was found. */
   readonly wrote: boolean;
-  constructor(serialNumber: number, found: number, wrote = true) {
+  /** The station code read first in the session. */
+  readonly stationCode: number | undefined;
+  constructor(serialNumber: number, found: number, wrote = true, stationCode?: number) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
         (wrote
@@ -218,6 +247,7 @@ export class StationChangedError extends Error {
     this.serialNumber = serialNumber;
     this.found = found;
     this.wrote = wrote;
+    this.stationCode = stationCode;
   }
 }
 
@@ -266,7 +296,7 @@ interface Sample {
   /** Whether the computer's clock has held since the reply, and since the
    * request, until now or `reading`: a pause between the two clock reads at
    * the reply hides no step. */
-  held: (reading?: { at: number; end: number }) => boolean;
+  held: (reading?: Reading) => boolean;
 }
 
 const trip = (s: Sample): number => s.trip;
@@ -287,9 +317,9 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
   const stopped = request.stop();
   // Goes on from the very readings that timed the reply: no gap.
   const since = stopwatch(clock, stopped);
-  const held = (reading?: { at: number; end: number }) => {
-    const end = since.stop(reading);
-    return end.trip >= 0 && request.stop(end).trip >= 0;
+  const held = (end?: Reading) => {
+    const fromReply = since.stop(end);
+    return fromReply.trip >= 0 && request.stop(fromReply).trip >= 0;
   };
   return { frame, receivedAt: stopped.at, trip: stopped.trip, retried: attempts > 1, held };
 }
@@ -436,7 +466,7 @@ async function checkUnit(
   );
   const found = serialOf(frame);
   if (found !== undefined && found !== serialNumber)
-    throw new StationChangedError(serialNumber, found, wrote);
+    throw new StationChangedError(serialNumber, found, wrote, code);
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
@@ -481,7 +511,7 @@ async function writeOnce(
   lead: number,
   clock: Clock,
   code: number,
-  from?: { at: number; end: number }
+  from?: Reading
 ): Promise<number> {
   const { offsetMin } = clock;
   const watch = stopwatch(clock, from);
@@ -519,7 +549,8 @@ async function writeTime(
   lead: number,
   clock: Clock,
   code?: number,
-  sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve()
+  sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve(),
+  unit?: Unit
 ): Promise<{ time: SetStationTimeResult; sure: boolean }> {
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
@@ -558,7 +589,7 @@ async function writeTime(
   // After a confirmed write, a failed read-back must not read as nothing written.
   const readBack = () =>
     verifiedRead().catch((e: unknown) => {
-      throw e instanceof StationChangedError ? e : new ClockReadBackError(e, before);
+      throw e instanceof StationChangedError ? e : new ClockReadBackError(e, before, unit);
     });
   // A write not confirmed: the station may have set its clock and lost the reply.
   const unknown = async (writeError: unknown): Promise<never> => {
@@ -568,14 +599,14 @@ async function writeTime(
       readError = e;
       return undefined;
     });
-    throw new ClockWriteUnknownError(writeError, back, readError);
+    throw new ClockWriteUnknownError(writeError, back, readError, unit);
   };
   // Last before the write: the memory read may have taken a late reply, and
   // a unit can change while the clock is read.
   await sameUnit(false);
   // One reading ends the first read's check and times the write: stepped
   // since the first read, `before` is against another clock.
-  const start = { at: clock.now(), end: clock.elapsed() };
+  const start = reading(clock);
   if (!first.held(start)) before = undefined;
   const writeTrip = await writeOnce(send, lead + ahead, clock, station, start).catch(
     (e: unknown) => {
@@ -679,10 +710,11 @@ export async function setCoupledStationTime(
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
-      throw new StationChangedError(expectSerial, info.serialNumber, false);
+      throw new StationChangedError(expectSerial, info.serialNumber, false, code);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
-    const { time, sure } = await writeTime(send, lead, clock, code, sameUnit);
+    const unit = { stationCode: code, ...info };
+    const { time, sure } = await writeTime(send, lead, clock, code, sameUnit, unit);
     const result = { ...time, ...info };
     if (!signal) return result;
     if (!sure) return { ...result, beep: 'withheld' as const };

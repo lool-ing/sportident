@@ -108,7 +108,8 @@ Other entry points, all exported from the package root:
   computer's clock stepped during, or after until it is approved (after
   its unit check, if any), gives no offset, so a get throws, and so does a
   set's read-back, with `ClockReadBackError`; a step before the write
-  leaves out `before`. Tried on hardware: coupled gets and sets of a BSF9
+  leaves out `before`. A pause of the process between reading the two
+  clocks counts as a step. Tried on hardware: coupled gets and sets of a BSF9
   through a BSM8 and a BSM7, and direct sets of both, corrections
   included; an asleep coupled unit got no write. `offsetMin` and the paths
   for a swapped unit or a lost reply are tried against simulated replies
@@ -125,7 +126,9 @@ Other entry points, all exported from the package root:
   (`readBack`), when that works: the station may have set its clock and
   lost the reply. A set the station confirmed
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
-  with `before`, its `cause` the reason): the clock is set. Any other
+  with `before`, its `cause` the reason): the clock is set. From a coupled
+  set, both carry the unit as read first (`stationCode`, `serialNumber`,
+  `mode`); `StationChangedError` carries that `stationCode` too. Any other
   error from a set, `ReaderModeUnknownError` aside and
   `StationChangedError` with `wrote` too, means nothing was written.
   `setCoupledStationTime(station, date, { expectSerial })` checks the unit
