@@ -2544,6 +2544,23 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
     });
 
+    test('only now given: a pause in one reading and a step back in the next withhold it', async () => {
+      // The pause falls in the reading that starts a write, the step in the one at its reply.
+      for (const [pauseAfter, stepAt, written] of [
+        [[GET_SYS_VAL, 1, 0], [SET_TIME, 0], 1],
+        [[GET_SYS_VAL, 2, 1], [SET_TIME, 1], 2],
+      ] as const) {
+        const s = pauseThenStep([...pauseAfter], [...stepAt]);
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: true,
+        });
+        assert.equal(t.beep, 'withheld', `SET_TIME ${stepAt[1]}`);
+        assert.equal(signals(s.transport).length, 0, `SET_TIME ${stepAt[1]}`);
+        assert.equal(writes(s.transport), written, `SET_TIME ${stepAt[1]}`);
+      }
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean } = { ...s.options, signal: false };
