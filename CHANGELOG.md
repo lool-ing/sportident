@@ -13,9 +13,10 @@ series 1 read again.
 
 Tried on hardware with Node 26: coupled gets and sets of a BSF9 through a
 BSM8 and a BSM7, direct sets on both readers, corrections included, and
-`signal` and `signalCoupled` on a BSM8 with BSF9 units. `expectSerial`,
-`offsetMin`, a swapped unit and lost replies were tried against simulated
-replies only.
+`signal` and `signalCoupled` on a BSM8 with BSF9 units. `expectSerial` was
+tried through a BSM8 only: a wrong serial number stopped the set before
+any write. `offsetMin`, a swapped unit and lost replies were tried against
+simulated replies only.
 
 ### Added
 
@@ -26,7 +27,6 @@ replies only.
   `StationChangedError` with `wrote: false`, nothing written. Later unit
   checks find a swap too; `wrote` then says whether SET_TIME had gone out.
   A unit swapped out and back between two checks can go unnoticed.
-  Simulated only.
 - Sets return `before`, the clock as read before the write, when it could
   be read and timed.
 - `elapsed` option on the clock calls: a clock that never steps, to time
@@ -56,12 +56,17 @@ replies only.
   it. A first write the station never confirms throws
   `ClockWriteUnknownError`. A correction it does not confirm no longer
   throws when the read-back and unit check after it pass: the set returns
-  that read-back, and `lool-station-clock --set` exits 0 where 0.2.0 exited
-  2, so check `offsetMs` and `uncertaintyMs`.
+  that read-back, so check `offsetMs` and `uncertaintyMs`. That alone no
+  longer makes `lool-station-clock --set` exit 2; a long read-back or an
+  unconfirmed direct mode still does.
+- Clock calls, direct ones too, check the station code in every reply: a
+  correction answered by another code throws `ClockWriteUnknownError`,
+  even when the read-back after it looks right.
 - A set writes only after reads that all worked. Coupled calls read the
-  unit's memory first: only that read is retried, and only it reports
-  `CoupledStationAsleepError`. Each clock read is sent once; one that fails
-  before the write stops the set, nothing written. Coupled calls check the
+  unit's memory first, and only that read reports
+  `CoupledStationAsleepError`. The clock reads before the first write and
+  the unit checks are sent once, without a retry; one that fails before
+  the write stops the set, nothing written. Coupled calls check the
   unit's serial number and code before the write, after each read-back and
   after a get's read.
 - Round trips are also timed on a clock that never steps (`elapsed`). A
