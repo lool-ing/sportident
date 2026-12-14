@@ -108,7 +108,8 @@ Other entry points, all exported from the package root:
   computer's clock stepped during, or after until it is approved (after
   its unit check, if any), gives no offset, so a get throws (a coupled get
   `ClockUnreadableError`, with the unit's `stationCode`, `serialNumber` and
-  `mode`, as for a clock never set), and so does a
+  `mode`, as for a clock never set or a reply that does not decode), and so
+  does a
   set's read-back, with `ClockReadBackError`; a step before the write
   leaves out `before`. A pause of the process between reading the two
   clocks counts as a step. Tried on hardware: coupled gets and sets of a BSF9
@@ -144,7 +145,9 @@ Other entry points, all exported from the package root:
   times and the quickest kept; when none is quick, nothing is added. A
   read-back more than 30 ms off is corrected once, with a second write,
   when the write and the read were quick and their round trips can
-  explain the error; a correction not confirmed returns its read-back, as
+  explain the error, and no step of the computer's clock was seen from the
+  write until the read-back was approved; a correction not confirmed
+  returns its read-back, as
   the first write was. Each write's time is checked before it is sent: a
   first one past 2099 throws a `RangeError`, a correction past it is not
   sent.
