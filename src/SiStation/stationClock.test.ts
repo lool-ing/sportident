@@ -1933,6 +1933,35 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.equal(set.ahead.length, 1);
   });
 
+  test('a computer clock stepped right after the reply was timed: no offset', async () => {
+    // The step falls between the reply's timing and anything read after it.
+    const justAfter = (nth: number) => {
+      let ahead = 0; // the steady clock minus the computer's clock
+      let armed = false;
+      const s = linkedStation(
+        () => 4,
+        (c, n) => ((armed ||= c === GET_TIME && n === nth), 4)
+      );
+      const elapsed = () => {
+        const at = s.clock + ahead;
+        if (armed) [armed, s.clock, ahead] = [false, s.clock + 1000, ahead - 1000];
+        return at;
+      };
+      return Object.assign(s, { options: { ...s.options, elapsed } });
+    };
+    const get = justAfter(0);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(get.transport), get.options),
+      /stepped/
+    );
+    const set = justAfter(1);
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(set.transport), new Date(set.clock), set.options),
+      ClockReadBackError
+    );
+    assert.equal(set.ahead.length, 1);
+  });
+
   test('the 4-byte unit check answered as recorded on hardware', async () => {
     // A BSF9, serial number 589859, code 107: the reply with its CRC, as it came.
     const recorded = [0x02, 0x83, 0x07, 0x00, 0x6b, 0x00, 0x00, 0x09, 0x00, 0x23, 0xb3, 0x01, 0x03];
