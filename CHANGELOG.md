@@ -5,6 +5,74 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-14
+
+Coupled clock sets that check which unit is on the reader and say what
+happened when something goes wrong, a beep on request, and SI-Card 5 of
+series 1 read again.
+
+Tried on hardware with Node 26: coupled gets and sets of a BSF9 through a
+BSM8 and a BSM7, `expectSerial` included, direct sets on both readers,
+corrections included, and `signal` and `signalCoupled` on a BSM8 with BSF9
+units. `offsetMin`, a swapped unit and lost replies were tried against
+simulated replies only.
+
+### Added
+
+- Coupled clock calls return the unit's `serialNumber` and `mode` (the raw
+  mode byte); `StationMode` is exported.
+- `setCoupledStationTime(station, date, { expectSerial })` refuses another
+  unit on the reader before anything is written: `StationChangedError`
+  with `wrote: false`.
+- Sets return `before`, the clock as read before the write, when it could
+  be read and timed.
+- `offsetMin` on all four clock calls keeps a station at UTC plus a fixed
+  offset, so a competition keeps it across a summer time switch. Simulated
+  only.
+- `StationChangedError` when another unit is found on the reader, with
+  `stationCode` and `foundStationCode`; `ClockReadBackError` when a set was
+  confirmed but its read-back failed (the clock is set);
+  `ClockUnreadableError` when a coupled get finds no clock to read or time,
+  such as one never set. These, and `ClockWriteUnknownError` from a coupled set,
+  carry the unit: `stationCode`, `serialNumber` and `mode`.
+- `signal(station, count)` makes the station in the USB port beep;
+  `signalCoupled(station, count)` a coupled one. `signalCoupled` detects
+  another unit only by a different station code, and only after the SIGNAL
+  was sent: it is no check that the unit just set is the one that beeped.
+
+### Changed
+
+- Each SET_TIME is sent once, never retried: a retry could reach a unit
+  put on the reader meanwhile. A correction can still give a second write,
+  when the read-back is more than 30 ms off and the round trips can explain
+  it. A set the station never confirms throws `ClockWriteUnknownError`.
+- A set writes only after reads that all worked. Coupled calls check the
+  unit's serial number and code before the write, after each read-back and
+  after a get's read.
+- Round trips are also timed on a clock that never steps. A read during
+  which the computer's clock stepped, or the process paused, gives no
+  offset, and a correction is sent only if no step was seen since the
+  first write. No time past 2099 is sent.
+- Direct sets: when the USB reply time varies between the two SET_TIMEs,
+  the correction can leave the station further off. On a BSM7 and a BSM8,
+  two of six runs ended outside ±50 ms (between −91 and +21 ms); with
+  steady reply times all ended between −8 and +3 ms. The result says how far off
+  the station is. 0.2.0 behaves the same; see
+  [#29](https://github.com/lool-ing/sportident/issues/29).
+
+### Fixed
+
+- SI-Card 5 of series 1 is read again, as its printed number (0.2.0
+  stopped the read: no `card_read`, no beep). Backup and autosend records
+  with series byte 1 now also decode without the 100000 prefix. A backup
+  decoded before 0.3.0 may have stored such a card under the wrong number,
+  for example 116698 for 16698; decode older records again from their raw
+  bytes.
+
+### Security
+
+- `SECURITY.md` says how to report a vulnerability privately.
+
 ## [0.2.0] - 2026-12-10
 
 Set a station's clock, let the app decide when the station beeps, and fixes
@@ -87,5 +155,6 @@ this version at a competition before that.
 - Wire protocol helpers `parse`, `render`, `CRC16` and `proto` (extended
   protocol only).
 
+[0.3.0]: https://github.com/lool-ing/sportident/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/lool-ing/sportident/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lool-ing/sportident/releases/tag/v0.1.0
