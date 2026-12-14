@@ -117,10 +117,13 @@ interface Reading {
 }
 
 const reading = (clock: Clock): Reading => {
+  const last = clock.last;
+  // A step until read: a reading that throws leaves the clocks unknown.
+  if (last) clock.last = { ...last, steps: last.steps + 1 };
   const lo = clock.elapsed();
   const at = clock.now();
-  const r = { at, lo, hi: clock.elapsed(), steps: clock.last?.steps ?? 0 };
-  if (r.hi < r.lo || (clock.last && span(clock.last, r) < 0)) r.steps++;
+  const r = { at, lo, hi: clock.elapsed(), steps: last?.steps ?? 0 };
+  if (r.hi < r.lo || (last ? span(last, r) : span(r, r)) < 0) r.steps++;
   clock.last = r;
   return r;
 };
@@ -131,8 +134,10 @@ function span(a: Reading, b: Reading): number {
   const wall = b.at - a.at;
   const least = b.lo - a.hi;
   const most = b.hi - a.lo;
-  // Each reading on its own: its steady clock gone back (`elapsed` is `now`) is a step.
+  // Each reading on its own: its steady clock gone back (`elapsed` is `now`),
+  // or a clock read that is no number, is a step.
   if (a.hi < a.lo || b.hi < b.lo) return -1;
+  if (![a.at, a.lo, a.hi, b.at, b.lo, b.hi].every(Number.isFinite)) return -1;
   return least < 0 || wall - least > STEPPED_MS || most - wall > STEPPED_MS ? -1 : most;
 }
 

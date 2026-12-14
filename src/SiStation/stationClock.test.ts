@@ -2874,6 +2874,58 @@ describe('station clock, contact, late replies and timing around the write', () 
       assert.equal(writes(s.transport), 1);
     });
 
+    test('none when the computer clock gives no number, or fails in a redo', async () => {
+      /** Counts the clock calls after command `after`'s reply; `fault` may change one. */
+      const station = (
+        after: [number, number],
+        slowFirstReadBack: boolean,
+        fault: (call: 'now' | 'elapsed', nth: number, clock: number) => number
+      ) => {
+        const nths = { now: -1, elapsed: -1 };
+        const leg = (c: number, n: number) =>
+          c === GET_TIME && n === 1 && slowFirstReadBack ? 150 : 4;
+        const s = linkedStation(
+          (c, n) => (c === SET_MS ? 4 : c === SET_TIME ? 125 : leg(c, n)),
+          (c, n) => {
+            if (c === after[0] && n === after[1]) [nths.now, nths.elapsed] = [0, 0];
+            return leg(c, n);
+          },
+          beeped
+        );
+        const call = (name: 'now' | 'elapsed') =>
+          nths[name] < 0 ? s.clock : fault(name, ++nths[name], s.clock);
+        return Object.assign(s, {
+          options: { ...s.options, now: () => call('now'), elapsed: () => call('elapsed') },
+        });
+      };
+      const set = (s: ReturnType<typeof station>) =>
+        setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: true,
+        });
+      // NaN as the correction is timed: the second reading after the read-back's check.
+      const timed = station([GET_SYS_VAL, 2], false, (c, n, at) =>
+        c === 'now' && n === 2 ? NaN : at
+      );
+      assert.equal((await set(timed)).beep, 'withheld');
+      assert.deepEqual([signals(timed.transport).length, writes(timed.transport)], [0, 1]);
+      // NaN at the reply to the read-back after the correction.
+      const final = station([GET_TIME, 2], false, (c, n, at) =>
+        c === 'now' && n === 1 ? NaN : at
+      );
+      await assert.rejects(set(final), ClockReadBackError);
+      assert.deepEqual([signals(final.transport).length, writes(final.transport)], [0, 2]);
+      // A slow read-back's redo: the computer's clock reads 112 ms back, then the
+      // steady one fails; the first read is kept.
+      const redo = station([GET_TIME, 2], true, (c, n, at) => {
+        if (c === 'now' && n === 1) return at - 112;
+        if (c === 'elapsed' && n === 2) throw new Error('clock failed');
+        return at;
+      });
+      assert.equal((await set(redo)).beep, 'withheld');
+      assert.deepEqual([signals(redo.transport).length, writes(redo.transport)], [0, 1]);
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean } = { ...s.options, signal: false };
