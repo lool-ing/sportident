@@ -77,6 +77,8 @@ interface Clock {
   now: () => number;
   elapsed: () => number;
   offsetMin: number | undefined;
+  /** The last reading taken on it. */
+  last?: Reading;
 }
 
 /** Throws before anything is sent when `offsetMin` is no offset. */
@@ -93,17 +95,23 @@ const SETTLED = `the computer's clock stepped before the read was approved: no o
 /** More than this between the two clocks over a round trip: `now` stepped. */
 const STEPPED_MS = 10;
 
-/** The computer's clock, read between two reads of the steady clock. */
+/** The computer's clock, read between two reads of the steady clock;
+ * `steps`: how many steps were seen so far, each between two readings in a row
+ * (or within one), so none goes unseen in a gap between round trips. */
 interface Reading {
   at: number;
   lo: number;
   hi: number;
+  steps: number;
 }
 
-const reading = ({ now, elapsed }: Clock): Reading => {
-  const lo = elapsed();
-  const at = now();
-  return { at, lo, hi: elapsed() };
+const reading = (clock: Clock): Reading => {
+  const lo = clock.elapsed();
+  const at = clock.now();
+  const r = { at, lo, hi: clock.elapsed(), steps: clock.last?.steps ?? 0 };
+  if (r.hi < r.lo || (clock.last && span(clock.last, r) < 0)) r.steps++;
+  clock.last = r;
+  return r;
 };
 
 /** Steady ms from `a` to `b` (at most), or -1 unless the computer's clock
@@ -358,10 +366,8 @@ async function quickSample(
   clock: Clock,
   code?: number,
   strict = false
-): Promise<Sample & { stepped: boolean }> {
+): Promise<Sample> {
   let best = await sample(send, clock, strict);
-  // A step seen in any read, kept or not: the clock is not to be trusted over the whole.
-  let stepped = trip(best) < 0;
   // Every reply, not only the quickest kept, must come from one station.
   // The first reply long enough to carry CN1 CN0, valid or not, names the station.
   let station = code;
@@ -383,10 +389,9 @@ async function quickSample(
     check(next);
     last = next;
     // A redo the computer's clock stepped during times nothing: it is not kept.
-    if (trip(next) < 0) stepped = true;
-    else if (trip(next) < trip(best)) best = next;
+    if (trip(next) >= 0 && trip(next) < trip(best)) best = next;
   }
-  return { ...best, stepped };
+  return best;
 }
 
 /** The 7 time bytes for instant `ms` at UTC + `offsetMin` (date2arr's layout). */
@@ -502,7 +507,7 @@ async function checkUnit(
  * says whether the computer's clock has held since that read's reply. */
 const readQuick = async (send: CoupledSend, clock: Clock, code?: number) => {
   const s = await quickSample(send, clock, code);
-  return { t: decode(s, clock.offsetMin), held: s.held, stepped: s.stepped, reply: s.reply };
+  return { t: decode(s, clock.offsetMin), held: s.held, reply: s.reply };
 };
 
 /** A time the station cannot hold, found before it was sent. */
@@ -614,9 +619,10 @@ async function writeTime(
     if ('t' in read && failed.length === 0) {
       const end = reading(clock);
       if (read.held(end)) {
+        // No step seen from `since` on, in any gap, nor over the whole.
         const steady =
-          !read.stepped &&
-          (since === undefined || (span(since, read.reply) >= 0 && span(since, end) >= 0));
+          since === undefined ||
+          (end.steps === since.steps && span(since, read.reply) >= 0 && span(since, end) >= 0);
         return { t: read.t, steady, end };
       }
       failed.push(new Error(SETTLED));
