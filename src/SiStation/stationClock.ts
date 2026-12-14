@@ -209,6 +209,24 @@ export class ClockReadBackError extends Error {
   }
 }
 
+/** A coupled get read the unit, but its clock gave no offset: one never set
+ * (month 0), or a read the computer's clock stepped during, or after until it
+ * was approved. `cause` says which. The unit is as read first, then checked. */
+export class ClockUnreadableError extends Error {
+  readonly stationCode: number;
+  readonly serialNumber: number;
+  readonly mode: number;
+  constructor(cause: unknown, unit: Unit) {
+    super(`the clock of station ${unit.serialNumber} gave no offset: ${messageOf(cause)}`, {
+      cause,
+    });
+    this.name = 'ClockUnreadableError';
+    this.stationCode = unit.stationCode;
+    this.serialNumber = unit.serialNumber;
+    this.mode = unit.mode;
+  }
+}
+
 /** The unit on the reader changed during a coupled call: the serial number
  * read last is not the one read first, or not the one expected
  * (expectSerial). With `wrote`, SET_TIME was sent and which unit got it, if
@@ -686,10 +704,18 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const { t, held } = await readQuick(send, clock, code);
+    const s = await quickSample(send, clock, code);
+    let t: StationTime | undefined;
+    let error: unknown = new Error(SETTLED);
+    try {
+      t = decode(s, clock.offsetMin);
+    } catch (e) {
+      error = e;
+    }
+    // Checked also when the clock gave nothing: the error names the unit.
     await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
-    if (!held()) throw new Error(SETTLED);
-    return { ...t, ...info };
+    if (t !== undefined && s.held()) return { ...t, ...info };
+    throw new ClockUnreadableError(error, { stationCode: code, ...info });
   });
 }
 
