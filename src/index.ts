@@ -117,6 +117,7 @@ export { signal, signalCoupled } from './SiStation/stationSignal.ts';
 // --- Station clock (GET_TIME / SET_TIME, direct or coupled) --------------------
 export {
   ClockReadBackError,
+  ClockUnreadableError,
   ClockWriteUnknownError,
   StationChangedError,
   LONG_READ_MS,

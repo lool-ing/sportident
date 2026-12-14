@@ -226,6 +226,24 @@ export class ClockReadBackError extends Error {
   }
 }
 
+/** A coupled get read the unit, but its clock gave no offset: one never set
+ * (month 0), or a read the computer's clock stepped during, or after until it
+ * was approved. `cause` says which. The unit is as read first, then checked. */
+export class ClockUnreadableError extends Error {
+  readonly stationCode: number;
+  readonly serialNumber: number;
+  readonly mode: number;
+  constructor(cause: unknown, unit: Unit) {
+    super(`the clock of station ${unit.serialNumber} gave no offset: ${messageOf(cause)}`, {
+      cause,
+    });
+    this.name = 'ClockUnreadableError';
+    this.stationCode = unit.stationCode;
+    this.serialNumber = unit.serialNumber;
+    this.mode = unit.mode;
+  }
+}
+
 /** The unit on the reader changed during a coupled call: the serial number
  * read last is not the one read first, or not the one expected
  * (expectSerial). With `wrote`, SET_TIME was sent and which unit got it, if
@@ -237,10 +255,18 @@ export class StationChangedError extends Error {
   readonly found: number;
   /** SET_TIME was sent before the change was found. */
   readonly wrote: boolean;
-  /** The station code the session read first: of `serialNumber`'s unit, or
-   * with expectSerial, of `found`'s. */
+  /** The station code of unit `serialNumber`, as read first; none when that
+   * unit was only expected (expectSerial). */
   readonly stationCode: number | undefined;
-  constructor(serialNumber: number, found: number, wrote = true, stationCode?: number) {
+  /** The station code of unit `found`, from the reply that named it. */
+  readonly foundStationCode: number | undefined;
+  constructor(
+    serialNumber: number,
+    found: number,
+    wrote = true,
+    stationCode?: number,
+    foundStationCode?: number
+  ) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
         (wrote ? `which one got SET_TIME is unknown; check both` : `nothing was written`)
@@ -250,6 +276,7 @@ export class StationChangedError extends Error {
     this.found = found;
     this.wrote = wrote;
     this.stationCode = stationCode;
+    this.foundStationCode = foundStationCode;
   }
 }
 
@@ -468,7 +495,7 @@ async function checkUnit(
   );
   const found = serialOf(frame);
   if (found !== undefined && found !== serialNumber)
-    throw new StationChangedError(serialNumber, found, wrote, code);
+    throw new StationChangedError(serialNumber, found, wrote, code, codeOf(frame));
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
@@ -618,6 +645,9 @@ async function writeTime(
   );
   const back = await readBack();
   const error = back.offsetMs - lead;
+  // From the write until the read-back was approved: a step of the computer's
+  // clock in between, as in a redo not kept, would pass for the write's error.
+  const held = stopwatch(clock, start).stop().trip >= 0;
   // shortcut: against the reply's arrival, the error includes the reply's way
   // back, so a correction leaves the station that much ahead; fine while that
   // way stays under CORRECT_ABOVE_MS (measured coupled: some 25 ms). A USB capture
@@ -625,6 +655,7 @@ async function writeTime(
   if (
     Math.abs(error) <= CORRECT_ABOVE_MS ||
     writeTrip < 0 ||
+    !held ||
     writeTrip > LONG_READ_MS ||
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
@@ -686,10 +717,18 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
-    const { t, held } = await readQuick(send, clock, code);
+    const s = await quickSample(send, clock, code);
+    let t: StationTime | undefined;
+    let error: unknown = new Error(SETTLED);
+    try {
+      t = decode(s, clock.offsetMin);
+    } catch (e) {
+      error = e;
+    }
+    // Checked also when the clock gave nothing: the error names the unit.
     await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
-    if (!held()) throw new Error(SETTLED);
-    return { ...t, ...info };
+    if (t !== undefined && s.held()) return { ...t, ...info };
+    throw new ClockUnreadableError(error, { stationCode: code, ...info });
   });
 }
 
@@ -712,7 +751,7 @@ export async function setCoupledStationTime(
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
-      throw new StationChangedError(expectSerial, info.serialNumber, false, code);
+      throw new StationChangedError(expectSerial, info.serialNumber, false, undefined, code);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
     const unit = { stationCode: code, ...info };

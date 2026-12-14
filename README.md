@@ -106,7 +106,9 @@ Other entry points, all exported from the package root:
   (none when it cannot be decoded or timed, such as a clock never set).
   Each round trip is also timed on a clock that never steps: a read the
   computer's clock stepped during, or after until it is approved (after
-  its unit check, if any), gives no offset, so a get throws, and so does a
+  its unit check, if any), gives no offset, so a get throws (a coupled get
+  `ClockUnreadableError`, with the unit's `stationCode`, `serialNumber` and
+  `mode`, as for a clock never set), and so does a
   set's read-back, with `ClockReadBackError`; a step before the write
   leaves out `before`. A pause of the process between reading the two
   clocks counts as a step. Tried on hardware: coupled gets and sets of a BSF9
@@ -128,7 +130,8 @@ Other entry points, all exported from the package root:
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
   with `before`, its `cause` the reason): the clock is set. From a coupled
   set, both carry the unit as read first (`stationCode`, `serialNumber`,
-  `mode`); `StationChangedError` carries that `stationCode` too. Any other
+  `mode`); `StationChangedError` carries the station code of each unit it
+  names, when read (`stationCode`, `foundStationCode`). Any other
   error from a set, `ReaderModeUnknownError` aside and
   `StationChangedError` with `wrote` too, means nothing was written.
   `setCoupledStationTime(station, date, { expectSerial })` checks the unit
