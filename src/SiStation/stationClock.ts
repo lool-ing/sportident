@@ -102,6 +102,9 @@ function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
 const SETTLED = `the computer's clock stepped before the read was checked: no offset to show`;
 
 /** More than this between the two clocks over a round trip: `now` stepped. */
+// shortcut: a pause between the two clock reads of one reading can hide a
+// step of up to about twice this; reading the steady clock on both sides of
+// now() would close that, at the cost of taking such pauses for steps.
 const STEPPED_MS = 10;
 
 /** Starts timing a round trip, from `startedAt` on the computer's clock.
@@ -261,8 +264,9 @@ interface Sample {
   trip: number;
   retried: boolean;
   /** Whether the computer's clock has held since the reply, and since the
-   * request: a pause between the two clock reads at the reply hides no step. */
-  held: () => boolean;
+   * request, until now or `reading`: a pause between the two clock reads at
+   * the reply hides no step. */
+  held: (reading?: { at: number; end: number }) => boolean;
 }
 
 const trip = (s: Sample): number => s.trip;
@@ -283,8 +287,8 @@ async function sample(send: CoupledSend, clock: Clock, once = false): Promise<Sa
   const stopped = request.stop();
   // Goes on from the very readings that timed the reply: no gap.
   const since = stopwatch(clock, stopped);
-  const held = () => {
-    const end = since.stop();
+  const held = (reading?: { at: number; end: number }) => {
+    const end = since.stop(reading);
     return end.trip >= 0 && request.stop(end).trip >= 0;
   };
   return { frame, receivedAt: stopped.at, trip: stopped.trip, retried: attempts > 1, held };
@@ -476,10 +480,11 @@ async function writeOnce(
   send: CoupledSend,
   lead: number,
   clock: Clock,
-  code: number
+  code: number,
+  from?: { at: number; end: number }
 ): Promise<number> {
   const { offsetMin } = clock;
-  const watch = stopwatch(clock);
+  const watch = stopwatch(clock, from);
   const sentAt = watch.startedAt;
   assertHolds(sentAt + lead, offsetMin);
   const parameters =
@@ -568,12 +573,16 @@ async function writeTime(
   // Last before the write: the memory read may have taken a late reply, and
   // a unit can change while the clock is read.
   await sameUnit(false);
-  // Stepped since the first read: `before` is against another clock.
-  if (!first.held()) before = undefined;
-  const writeTrip = await writeOnce(send, lead + ahead, clock, station).catch((e: unknown) => {
-    if (e instanceof NotSentError) throw e;
-    return unknown(e);
-  });
+  // One reading ends the first read's check and times the write: stepped
+  // since the first read, `before` is against another clock.
+  const start = { at: clock.now(), end: clock.elapsed() };
+  if (!first.held(start)) before = undefined;
+  const writeTrip = await writeOnce(send, lead + ahead, clock, station, start).catch(
+    (e: unknown) => {
+      if (e instanceof NotSentError) throw e;
+      return unknown(e);
+    }
+  );
   const back = await readBack();
   const error = back.offsetMs - lead;
   // shortcut: against the reply's arrival, the error includes the reply's way

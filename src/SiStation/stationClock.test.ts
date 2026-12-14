@@ -2096,6 +2096,24 @@ describe('station clock, contact, late replies and timing around the write', () 
     assert.equal(set.ahead.length, 1);
   });
 
+  test('one reading of the clocks ends the check of the first read and times the write', async () => {
+    // A step between two readings there would leave `before` on another clock.
+    let reads = 0;
+    let atCheck = 0;
+    const between: number[] = [];
+    const s = linkedStation(
+      (c, n) => (c === SET_TIME && n === 0 && between.push(reads - atCheck), 4),
+      (c, n) => (c === GET_SYS_VAL && n === 1 && (atCheck = reads), 4)
+    );
+    const now = () => (reads++, s.clock);
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+      ...s.options,
+      now,
+      elapsed: () => s.clock,
+    });
+    assert.deepEqual(between, [1]);
+  });
+
   test('a computer clock stepped between the first read and the write: no before', async () => {
     const s = steppedOn(GET_SYS_VAL, 1, 1000);
     const t = await setCoupledStationTime(
