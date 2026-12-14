@@ -1964,6 +1964,25 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
+  test('only now given: a step inside one reading is still seen', async () => {
+    // `elapsed` is then `now`: the step falls between its two reads of the
+    // steady clock. The unit check after it takes 220 ms.
+    let armed = false;
+    const s = linkedStation(
+      (c, n) => (c === GET_SYS_VAL && n === 1 ? 216 : 4),
+      (c) => ((armed ||= c === GET_TIME), c === GET_TIME ? 196 : 4)
+    );
+    const now = () => {
+      const at = s.clock;
+      if (armed) [armed, s.clock] = [false, s.clock - 190];
+      return at;
+    };
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(s.transport), { now, sleep: noSleep }),
+      /stepped/
+    );
+  });
+
   test('a long pause between the clock reads cannot hide a step', async () => {
     // The computer's clock steps 200 ms ahead during a unit check, and the
     // process pauses 194 ms right after its next read of the computer's clock.
