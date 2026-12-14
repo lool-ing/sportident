@@ -220,10 +220,18 @@ export class StationChangedError extends Error {
   readonly found: number;
   /** SET_TIME was sent before the change was found. */
   readonly wrote: boolean;
-  /** The station code the session read first: of `serialNumber`'s unit, or
-   * with expectSerial, of `found`'s. */
+  /** The station code of unit `serialNumber`, as read first; none when that
+   * unit was only expected (expectSerial). */
   readonly stationCode: number | undefined;
-  constructor(serialNumber: number, found: number, wrote = true, stationCode?: number) {
+  /** The station code of unit `found`, from the reply that named it. */
+  readonly foundStationCode: number | undefined;
+  constructor(
+    serialNumber: number,
+    found: number,
+    wrote = true,
+    stationCode?: number,
+    foundStationCode?: number
+  ) {
     super(
       `station ${found} is on the reader in place of station ${serialNumber} (serial numbers): ` +
         (wrote ? `which one got SET_TIME is unknown; check both` : `nothing was written`)
@@ -233,6 +241,7 @@ export class StationChangedError extends Error {
     this.found = found;
     this.wrote = wrote;
     this.stationCode = stationCode;
+    this.foundStationCode = foundStationCode;
   }
 }
 
@@ -451,7 +460,7 @@ async function checkUnit(
   );
   const found = serialOf(frame);
   if (found !== undefined && found !== serialNumber)
-    throw new StationChangedError(serialNumber, found, wrote, code);
+    throw new StationChangedError(serialNumber, found, wrote, code, codeOf(frame));
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
@@ -702,7 +711,7 @@ export async function setCoupledStationTime(
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
-      throw new StationChangedError(expectSerial, info.serialNumber, false, code);
+      throw new StationChangedError(expectSerial, info.serialNumber, false, undefined, code);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
     const unit = { stationCode: code, ...info };

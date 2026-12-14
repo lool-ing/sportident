@@ -128,7 +128,8 @@ Other entry points, all exported from the package root:
   but whose read-back fails throws `ClockReadBackError` (`written: true`,
   with `before`, its `cause` the reason): the clock is set. From a coupled
   set, both carry the unit as read first (`stationCode`, `serialNumber`,
-  `mode`); `StationChangedError` carries that `stationCode` too. Any other
+  `mode`); `StationChangedError` carries the station code of each unit it
+  names, when read (`stationCode`, `foundStationCode`). Any other
   error from a set, `ReaderModeUnknownError` aside and
   `StationChangedError` with `wrote` too, means nothing was written.
   `setCoupledStationTime(station, date, { expectSerial })` checks the unit
