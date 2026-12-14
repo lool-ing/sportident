@@ -93,6 +93,15 @@ describe('decodeAutosendRecord', () => {
     assert.equal(p?.card_number, 234567);
   });
 
+  test('SI-Card 5 series 1: the number alone, with series byte 1 or 0', () => {
+    for (const series of [1, 0]) {
+      const p = decodeAutosendRecord(
+        record({ code: 31, sn: [0, series, 0x87, 0x07], td: 0, seconds: 100 })
+      );
+      assert.equal(p?.card_number, 34567);
+    }
+  });
+
   test('a longer record is decoded from its first 13 bytes', () => {
     assert.equal(decodeAutosendRecord([...SIAC_AM, 0x02, 0x05])?.card_number, 8123456);
   });

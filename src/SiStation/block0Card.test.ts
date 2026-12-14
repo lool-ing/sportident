@@ -4,6 +4,7 @@
 // card type, with or without measureSiacBattery and confirmReads. A fake
 // station answers each read request from an erased image that holds only the
 // other card's number. Card numbers are synthetic.
+// And the same card in block 0 reads: an SI-Card 5 of each series.
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,6 +26,8 @@ interface Kind {
   /** Where block 0 keeps the card number, in that kind's byte order. */
   put: (image: number[], n: number) => void;
   first: string;
+  /** The detection's last three bytes, when they are not num(detected). */
+  detBytes?: number[];
 }
 
 const at = (offset: number) => (image: number[], n: number) => image.splice(offset, 3, ...num(n));
@@ -118,7 +121,12 @@ const run = async (
     });
   });
   fake.inject(
-    frame(kind.det, [0, 0, kind.det === proto.cmd.SI8_DET ? 0x0f : 0, ...num(kind.detected)])
+    frame(kind.det, [
+      0,
+      0,
+      kind.det === proto.cmd.SI8_DET ? 0x0f : 0,
+      ...(kind.detBytes ?? num(kind.detected)),
+    ])
   );
   await ended;
   await station.close();
@@ -148,6 +156,34 @@ describe('SiMainStation: another card answers block 0', { timeout: 5_000 }, () =
   ]) {
     test(`SIAC with ${Object.keys(opts).join(' and ')}: the same`, async () => {
       assertFailed(siac, await run(siac, opts));
+    });
+  }
+});
+
+// The station's detection carries series byte 0 for series 1, whose numbers
+// have no series prefix; block 0 keeps the card's series byte, 1-4.
+const si5 = (series: number): Kind => {
+  const [hi, lo] = [0x5b, 0xa0]; // 23456
+  const n = (series === 1 ? 0 : series * 100_000) + 23_456;
+  return {
+    name: `SI-Card 5 series ${series}`,
+    detected: n,
+    inBlock0: n,
+    det: proto.cmd.SI5_DET,
+    detBytes: [series === 1 ? 0 : series, hi, lo],
+    put: (image) => image.splice(0x04, 3, hi, lo, series),
+    first: 'GET si5',
+  };
+};
+
+describe('SiMainStation: SI-Card 5 of each series answers block 0', { timeout: 5_000 }, () => {
+  for (const series of [1, 2, 3, 4]) {
+    test(`series ${series}: block 0 is the detected card, read and ACKed`, async () => {
+      const kind = si5(series);
+      const r = await run(kind);
+      assert.deepEqual(r.errors, []);
+      assert.deepEqual(r.read, [kind.detected]);
+      assert.deepEqual(r.log, ['GET si5', 'ACK']);
     });
   }
 });

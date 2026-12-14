@@ -145,7 +145,7 @@ export function parseBackupDataFrame(frame: number[]): BackupRecord[] {
  *   bytes 0..2 : SI card number (3-byte field). Decoded with arr2cardNumber
  *     (LSB-first) so legacy SI5 numbers match the live card-read path — plain
  *     big-endian is WRONG for cards whose high byte ≤ 4 (e.g. 0x01413a is
- *     116698, not 82234).
+ *     16698, not 82234).
  *   bytes 3..4 : DATE1 DATE0 (year, month, day, am/pm), see the layout above.
  *   bytes 5..7 : TH TL MS, 12-hour clock; kept as `rawTime` and decoded.
  * An impossible date (month 0 or > 12, day 0, Feb 30...) does not throw: the
