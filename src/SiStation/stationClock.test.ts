@@ -18,6 +18,7 @@ import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
 import {
   ClockReadBackError,
+  ClockUnreadableError,
   ClockWriteUnknownError,
   StationChangedError,
   getCoupledStationTime,
@@ -1759,6 +1760,29 @@ describe('station clock, contact, late replies and timing around the write', () 
       [101, 102, 31, 32]
     );
     assert.equal(writes(transport), 0);
+  });
+
+  test('a coupled get of a clock never set, or stepped, names the unit', async () => {
+    // Year byte 0x30, month 0, day 0: the unit answers, its clock gives no time.
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === SET_MS) return msReply(parameters);
+      if (command === GET_SYS_VAL) return memoryOf(31, 101, parameters);
+      if (command === GET_TIME) return frame(command, [0x00, 31, 0x30, 0, 0, 0, 0, 0, 0]);
+      return undefined;
+    });
+    const unset: unknown = await getCoupledStationTime(new SiMainStation(transport), onTime).then(
+      () => assert.fail('resolved'),
+      (e: unknown) => e
+    );
+    assert.ok(unset instanceof ClockUnreadableError, String(unset));
+    assert.deepEqual([unset.stationCode, unset.serialNumber, unset.mode], [31, 101, CONFIG[0x71]]);
+    // The unit is checked first: its serial number came again.
+    assert.equal(commands(transport).filter((c) => c === GET_SYS_VAL).length, 2);
+    const s = steppedOn(GET_SYS_VAL, 1, 1000);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(s.transport), s.options),
+      ClockUnreadableError
+    );
   });
 
   test('expectSerial: the unit expected is set', async () => {
