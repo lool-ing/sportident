@@ -14,6 +14,7 @@ import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import type { ISiStation } from './ISiStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
+import { StationChangedError } from './stationClock.ts';
 import { signal, signalCoupled } from './stationSignal.ts';
 
 /** Records the bytes sent; answers each command with `reply(command, parameters)`. */
@@ -224,6 +225,65 @@ describe('station signal', () => {
     assert.ok(failures[0] instanceof NakError, String(failures[0]));
     const { SET_MS, GET_TIME, SIGNAL } = proto.cmd;
     assert.deepEqual(commands(transport), [SET_MS, GET_TIME, GET_TIME, SIGNAL, SET_MS]);
+  });
+
+  describe('signalCoupled with expectSerial', () => {
+    const { SET_MS, GET_SYS_VAL, SIGNAL } = proto.cmd;
+    /** Unit `serial`, code 31: its first 128 bytes hold the serial number first. */
+    const unit = (serial: number, awake = true) => {
+      const memory = [
+        ...[24, 16, 8, 0].map((s) => (serial >>> s) & 0xff),
+        ...Array<number>(124).fill(0),
+      ];
+      return new FakeTransport((command, p) => {
+        if (command === SET_MS) return frame(command, [0x00, 0x1f, p[0]!]);
+        if (command === GET_SYS_VAL && awake)
+          return frame(command, [0x00, 0x1f, p[0]!, ...memory.slice(p[0]!, p[0]! + p[1]!)]);
+        if (command === SIGNAL) return frame(SIGNAL, [0x00, 0x1f, p[0]!]);
+        return undefined;
+      });
+    };
+
+    test('the unit expected: its serial number is read, then one SIGNAL', async () => {
+      const transport = unit(589859);
+      await signalCoupled(new SiMainStation(transport), 1, { ...fast, expectSerial: 589859 });
+      assert.deepEqual(commands(transport), [SET_MS, GET_SYS_VAL, SIGNAL, SET_MS]);
+      assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+    });
+
+    test('another unit, the same code: no SIGNAL, direct mode again', async () => {
+      const transport = unit(42);
+      const err: unknown = await signalCoupled(new SiMainStation(transport), 1, {
+        ...fast,
+        expectSerial: 7,
+      }).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+      assert.ok(err instanceof StationChangedError, String(err));
+      assert.deepEqual([err.serialNumber, err.found, err.wrote], [7, 42, false]);
+      assert.deepEqual(commands(transport), [SET_MS, GET_SYS_VAL, SET_MS]);
+      assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+    });
+
+    test('a unit that does not answer: asleep, no SIGNAL', async () => {
+      const transport = unit(589859, false);
+      await assert.rejects(
+        signalCoupled(new SiMainStation(transport), 1, { ...fast, expectSerial: 589859 }),
+        CoupledStationAsleepError
+      );
+      assert.ok(!commands(transport).includes(SIGNAL));
+      assert.equal(transport.out.at(-1)![4], proto.P_MS_DIRECT);
+    });
+
+    test('expectSerial is read when the call is made', async () => {
+      const transport = unit(42);
+      const options: { expectSerial?: number } = { ...fast, expectSerial: 7 };
+      const call = signalCoupled(new SiMainStation(transport), 1, options);
+      options.expectSerial = 42;
+      await assert.rejects(call, StationChangedError);
+      assert.ok(!commands(transport).includes(SIGNAL));
+    });
   });
 
   test('a coupled clock read answered with another command: no SIGNAL', async () => {

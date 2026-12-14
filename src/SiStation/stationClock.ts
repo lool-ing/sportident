@@ -21,7 +21,6 @@ import {
   type CoupledReadOptions,
   type CoupledSend,
 } from './readBackup.ts';
-import { beep } from './stationSignal.ts';
 
 /** A station's clock as read, against this computer's clock. */
 export interface StationTime {
@@ -498,7 +497,7 @@ function serialOf(frame: number[]): number | undefined {
 /** Code, serial number and mode, from the first 128 bytes of the station's
  * memory. The reply: CN1 CN0, the address, then the bytes. First in a coupled
  * session, so a station that never answers is reported asleep. */
-async function readInfo(
+export async function readInfo(
   send: CoupledSend
 ): Promise<{ code: number; serialNumber: number; mode: number }> {
   const [frame = []] = await send(
@@ -533,6 +532,29 @@ async function checkUnit(
   if (frame.length >= 4) assertStation(code, codeOf(frame), 'GET_SYS_VAL');
   if (frame[0] !== proto.cmd.GET_SYS_VAL || frame.length !== 5 + 4 || found === undefined)
     throw new Error(`GET_SYS_VAL reply is not 4 bytes from address 0: ${hex(frame)}`);
+}
+
+/** SIGNAL (see stationSignal.ts), once, and its reply [F9, 03, CN1, CN0,
+ * count], from station `code` when given. Not retried: each attempt the
+ * station gets beeps. */
+export async function beep(send: CoupledSend, count: number, code?: number): Promise<void> {
+  const [reply = []] = await send(
+    { command: proto.cmd.SIGNAL, parameters: [count] },
+    false,
+    true
+  ).catch((e: unknown) => {
+    throw new Error(`no reply to SIGNAL, though the station may have beeped`, { cause: e });
+  });
+  if (reply[0] !== proto.cmd.SIGNAL || reply.length !== 5 || reply[1] !== 3 || reply[4] !== count)
+    throw new Error(
+      `the SIGNAL reply does not carry the count ${count}, though the station may have ` +
+        `beeped: ${hex(reply)}`
+    );
+  // A station put on the reader after the clock read: its beep is not this one's.
+  if (code !== undefined && codeOf(reply) !== code)
+    throw new Error(
+      `station ${codeOf(reply)} answered SIGNAL, not station ${code}: was it swapped?`
+    );
 }
 
 /** The clock, from the quickest of up to 4 reads (see quickSample); `held`
