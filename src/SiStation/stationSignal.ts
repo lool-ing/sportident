@@ -12,12 +12,12 @@
 import { proto } from '../constants.ts';
 import type { ISiStation } from './ISiStation.ts';
 import {
+  direct,
   oneAtATime,
   withCoupledStation,
   type CoupledReadOptions,
   type CoupledSend,
 } from './readBackup.ts';
-import { direct } from './stationClock.ts';
 
 /** Throws before anything is sent when `count` does not fit the byte. */
 function checkCount(count: number): void {
@@ -31,7 +31,7 @@ const codeOf = (frame: number[]): number => (frame[2]! << 8) | frame[3]!;
 
 /** SIGNAL, once, and its reply [F9, 03, CN1, CN0, count], from station
  * `code` when given. Not retried: each attempt the station gets beeps. */
-async function beep(send: CoupledSend, count: number, code?: number): Promise<void> {
+export async function beep(send: CoupledSend, count: number, code?: number): Promise<void> {
   const [reply = []] = await send(
     { command: proto.cmd.SIGNAL, parameters: [count] },
     false,

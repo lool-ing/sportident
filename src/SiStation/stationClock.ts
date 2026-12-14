@@ -15,12 +15,13 @@ import { arr2date, date2arr, SI_TIME_CUTOFF } from '../siProtocol.ts';
 import { STATION_CONFIG_OFFSETS } from './BaseSiStation.ts';
 import type { ISiStation } from './ISiStation.ts';
 import {
-  assertMode,
+  direct,
   oneAtATime,
   withCoupledStation,
   type CoupledReadOptions,
   type CoupledSend,
 } from './readBackup.ts';
+import { beep } from './stationSignal.ts';
 
 /** A station's clock as read, against this computer's clock. */
 export interface StationTime {
@@ -48,6 +49,15 @@ export interface CoupledStationTime extends StationTime {
   /** The station's mode byte, raw: a `StationMode` value (Control, Clear, …)
    * or another one. */
   mode: number;
+}
+
+/** A coupled set's result; `beep` only when `signal` was asked for. */
+export interface CoupledSetResult extends CoupledStationTime, SetStationTimeResult {
+  /** The confirmation beep: `confirmed`, the station answered SIGNAL;
+   * `unconfirmed`, SIGNAL went out without a valid answer, so it may have
+   * beeped; `withheld`, none was sent, as a SET_TIME (the correction) was not
+   * confirmed. The clock result stands either way. */
+  beep?: 'confirmed' | 'unconfirmed' | 'withheld';
 }
 
 /** A set's result: the clock read back after the write, and before it. */
@@ -121,6 +131,13 @@ function stopwatch(
 }
 
 export type CoupledClockOptions = CoupledReadOptions & ClockOptions;
+
+export type CoupledSetOptions = CoupledClockOptions & {
+  /** Make the station beep once (SIGNAL, count 1) at the end of a set that
+   * worked, in the same session: after the last read-back and unit check,
+   * and only when every SET_TIME was confirmed. Default false. */
+  signal?: boolean;
+};
 
 /** An error's message; a value a transport rejected with may not even convert. */
 const messageOf = (e: unknown): string => {
@@ -473,7 +490,8 @@ async function writeOnce(
  * unit (StationChangedError for another serial number, an error for another
  * code) right before the first write, and after each read-back, failed or
  * not, before a correction is written and before the result is returned.
- * Anything thrown before the first write means nothing was written. `lead` is the time to set
+ * Anything thrown before the first write means nothing was written;
+ * `confirmed` says every SET_TIME sent was confirmed. `lead` is the time to set
  * minus the computer's clock, taken at the public call, so neither the mode
  * switch nor a retry makes the time stale. The first read checks the station
  * before anything is written, and times the link (the time in it need not be
@@ -489,7 +507,7 @@ async function writeTime(
   clock: Clock,
   code?: number,
   sameUnit: (wrote: boolean) => Promise<void> = () => Promise.resolve()
-): Promise<SetStationTimeResult> {
+): Promise<{ time: SetStationTimeResult; confirmed: boolean }> {
   // Contact and timing only: a clock never set (month 0) is no reason not to
   // set it. Strict: any failure stops the set, with nothing written.
   const first = await quickSample(send, clock, code, true);
@@ -559,26 +577,17 @@ async function writeTime(
     back.uncertaintyMs > LONG_READ_MS ||
     Math.abs(error) > writeTrip + back.uncertaintyMs
   )
-    return withBefore(back);
+    return { time: withBefore(back), confirmed: true };
   // The first write was confirmed, so a correction not confirmed (or not sent,
   // past 2099) leaves the clock set, and the read-back says how well; one
   // another unit confirmed does not.
-  await writeOnce(send, lead + ahead - error, clock, station).catch((e: unknown) =>
-    e instanceof OtherStationError ? unknown(e) : undefined
-  );
-  return withBefore(await readBack());
-}
-
-/** Sends to the station in the USB port, after claiming direct mode (as
- * readCards does) so the answer cannot come from a coupled station. Callers
- * run inside oneAtATime, so no coupled operation switches the mode between. */
-export async function direct(station: ISiStation): Promise<CoupledSend> {
-  const [reply] = await station.sendMessage({
-    command: proto.cmd.SET_MS,
-    parameters: [proto.P_MS_DIRECT],
+  let confirmed = true;
+  await writeOnce(send, lead + ahead - error, clock, station).catch((e: unknown) => {
+    if (e instanceof OtherStationError) return unknown(e);
+    // Not sent at all (past 2099) is no write left unconfirmed.
+    if (!(e instanceof NotSentError)) confirmed = false;
   });
-  assertMode(reply, proto.P_MS_DIRECT);
-  return (message) => station.sendMessage(typeof message === 'function' ? message() : message);
+  return { time: withBefore(await readBack()), confirmed };
 }
 
 /** Read the clock of the station in the USB port. */
@@ -602,7 +611,10 @@ export async function setStationTime(
 ): Promise<SetStationTimeResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
-  return oneAtATime(station, async () => writeTime(await direct(station), lead, clock));
+  return oneAtATime(
+    station,
+    async () => (await writeTime(await direct(station), lead, clock)).time
+  );
 }
 
 /** Read the clock, serial number and mode of a station coupled on top of the
@@ -629,19 +641,31 @@ export async function getCoupledStationTime(
  * asleep station (CoupledStationAsleepError) gets no write; a write never
  * confirmed after that throws ClockWriteUnknownError. Reads serial number and
  * code again after each read-back: another serial number throws
- * StationChangedError, another code fails the call. Like
+ * StationChangedError, another code fails the call. With `signal`, then
+ * makes the station beep once (see CoupledSetResult.beep). Like
  * getCoupledStationTime otherwise. */
 export async function setCoupledStationTime(
   station: ISiStation,
   date: Date,
-  options: CoupledClockOptions = {}
-): Promise<CoupledStationTime & SetStationTimeResult> {
+  options: CoupledSetOptions = {}
+): Promise<CoupledSetResult> {
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     const sameUnit = (wrote: boolean) =>
       checkUnit(send, { code, serialNumber: info.serialNumber }, wrote);
-    return { ...(await writeTime(send, lead, clock, code, sameUnit)), ...info };
+    const { time, confirmed } = await writeTime(send, lead, clock, code, sameUnit);
+    const result = { ...time, ...info };
+    if (!options.signal) return result;
+    if (!confirmed) return { ...result, beep: 'withheld' as const };
+    // Once, and whatever comes of it the clock stands: no retry, no write.
+    return {
+      ...result,
+      beep: await beep(send, 1, code).then(
+        () => 'confirmed' as const,
+        () => 'unconfirmed' as const
+      ),
+    };
   });
 }

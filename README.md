@@ -137,7 +137,14 @@ Other entry points, all exported from the package root:
   explain the error; a correction not confirmed returns its read-back, as
   the first write was. Each write's time is checked before it is sent: a
   first one past 2099 throws a `RangeError`, a correction past it is not
-  sent.
+  sent. `setCoupledStationTime(station, date, { signal: true })` also
+  makes the station beep once, in the same session: after the last
+  read-back and unit check, before direct mode is restored, and only when
+  every SET_TIME sent was confirmed. The result's `beep` says how it went:
+  `confirmed`, `unconfirmed` (SIGNAL got no valid reply; the station may
+  have beeped) or `withheld` (a correction was not confirmed, so no
+  SIGNAL). SIGNAL is sent once; whatever comes of it, the clock result
+  stands and nothing is written again. A set that throws sends no SIGNAL.
 - `NdjsonEmitter` writes card events as one JSON object per line.
 - `parse`, `render`, `CRC16` and `proto` for the wire protocol.
 - `signal(station, count)` makes the station in the USB port beep `count`

@@ -2135,6 +2135,182 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
+  describe('the confirmation beep (signal)', () => {
+    const { SIGNAL } = proto.cmd;
+    const beeped = (c: number, _nth: number, p: number[]): Reply =>
+      c === SIGNAL ? frame(SIGNAL, [0x00, 0x1f, p[0]!]) : undefined;
+    /** A station 60 ms behind after the first write, so it is corrected once. */
+    const lateStation = (other: (c: number, nth: number, p: number[]) => Reply = beeped) =>
+      linkedStation(
+        (c) => (c === SET_MS ? 4 : 125),
+        () => 4,
+        other
+      );
+    const signals = (t: FakeTransport) => t.sent.filter((x) => x.command === SIGNAL);
+    /** The commands sent, SET_MS as its mode. */
+    const steps = (t: FakeTransport) =>
+      t.sent.map((x) => (x.command === SET_MS ? x.parameters[0] : x.command));
+    const allowed = [0xf0, 0x83, 0xf7, 0xf6, 0xf9];
+
+    test('none by default', async () => {
+      for (const signal of [{}, { signal: false }]) {
+        const s = lateStation();
+        await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          ...signal,
+        });
+        assert.equal(signals(s.transport).length, 0);
+      }
+    });
+
+    test('one F9 01 after the last unit check, before direct mode, also after a correction', async () => {
+      const s = lateStation();
+      const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+        ...s.options,
+        signal: true,
+      });
+      assert.equal(t.beep, 'confirmed');
+      assert.deepEqual(steps(s.transport), [
+        proto.P_MS_REMOTE,
+        GET_SYS_VAL,
+        GET_TIME,
+        GET_SYS_VAL,
+        SET_TIME,
+        GET_TIME,
+        GET_SYS_VAL,
+        SET_TIME, // the correction: no beep before it
+        GET_TIME,
+        GET_SYS_VAL,
+        SIGNAL,
+        proto.P_MS_DIRECT,
+      ]);
+      assert.deepEqual(
+        signals(s.transport).map((x) => x.parameters),
+        [[1]]
+      );
+    });
+
+    test('none when a write is unconfirmed, the correction too, even if the read-back is good', async () => {
+      // The correction's reply is lost; the read-back after it is fine.
+      const lost = lateStation((c, nth, p) =>
+        c === SET_TIME && nth === 1 ? 'silent' : beeped(c, nth, p)
+      );
+      const t = await setCoupledStationTime(
+        new SiMainStation(lost.transport),
+        new Date(lost.clock),
+        {
+          ...lost.options,
+          signal: true,
+        }
+      );
+      assert.equal(t.beep, 'withheld');
+      assert.equal(signals(lost.transport).length, 0);
+      // The first write's reply is lost: unknown write.
+      const first = lateStation((c, nth, p) =>
+        c === SET_TIME && nth === 0 ? 'silent' : beeped(c, nth, p)
+      );
+      await assert.rejects(
+        setCoupledStationTime(new SiMainStation(first.transport), new Date(first.clock), {
+          ...fast,
+          ...first.options,
+          signal: true,
+        }),
+        ClockWriteUnknownError
+      );
+      assert.equal(signals(first.transport).length, 0);
+    });
+
+    test('none for another unit, a clock that stepped, or an asleep unit', async () => {
+      // [name, station, SET_TIME sent]
+      const cases: [string, () => ReturnType<typeof linkedStation>, number][] = [
+        [
+          // Found at the check after the correction's read-back: both writes confirmed.
+          'same code, another serial number at the last check',
+          () =>
+            lateStation((c, nth, p) =>
+              c === GET_SYS_VAL && nth === 3 ? memoryOf(31, 102, p) : beeped(c, nth, p)
+            ),
+          2,
+        ],
+        [
+          'another code after the first write',
+          () =>
+            lateStation((c, nth, p) =>
+              c === GET_SYS_VAL && nth > 1 ? memoryOf(32, 505050, p) : beeped(c, nth, p)
+            ),
+          1,
+        ],
+        ['a clock that stepped', () => steppedOn(GET_SYS_VAL, 2, 1000, 125), 1],
+        [
+          'asleep',
+          () => lateStation((c, nth, p) => (c === GET_SYS_VAL ? 'silent' : beeped(c, nth, p))),
+          0,
+        ],
+      ];
+      for (const [name, make, written] of cases) {
+        const s = make();
+        await assert.rejects(
+          setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+            ...fast,
+            ...s.options,
+            signal: true,
+          }),
+          name
+        );
+        assert.equal(signals(s.transport).length, 0, name);
+        assert.equal(writes(s.transport), written, name);
+        assert.deepEqual(
+          s.transport.sent.at(-1),
+          { command: SET_MS, parameters: [proto.P_MS_DIRECT] },
+          name
+        );
+      }
+    });
+
+    test('a lost or wrong signal reply: the clock is set, no more F9 or F6', async () => {
+      for (const reply of [
+        'silent',
+        frame(SIGNAL, [0x00, 0x1f, 2]),
+        frame(SIGNAL, [0x00, 0x20, 1]),
+      ] as Reply[]) {
+        const s = lateStation((c, nth, p) => (c === SIGNAL ? reply : beeped(c, nth, p)));
+        const t = await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...fast,
+          ...s.options,
+          signal: true,
+        });
+        assert.equal(t.beep, 'unconfirmed');
+        assert.equal(signals(s.transport).length, 1);
+        assert.equal(writes(s.transport), 2); // the first write and its correction
+        assert.ok(commands(s.transport).every((c) => allowed.includes(c)));
+      }
+    });
+
+    test('direct mode not confirmed afterwards: the result, beep included, comes with the error', async () => {
+      const transport = new FakeTransport((command, parameters) => {
+        if (command === SET_MS)
+          return parameters[0] === proto.P_MS_DIRECT ? 'silent' : msReply(parameters);
+        if (command === SET_TIME) return timeReply(command, parameters);
+        if (command === GET_TIME) return timeReply(command, SAT_PM_BYTES);
+        if (command === SIGNAL) return frame(SIGNAL, [0x00, 0x1f, parameters[0]!]);
+        return undefined;
+      });
+      const err: unknown = await setCoupledStationTime(new SiMainStation(transport), SAT_PM, {
+        ...fast,
+        now: () => SAT_PM.getTime(),
+        signal: true,
+      }).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+      assert.ok(err instanceof ReaderModeUnknownError, String(err));
+      assert.ok(err.operation.ok);
+      assert.equal((err.operation.value as { beep?: string }).beep, 'confirmed');
+      assert.equal(signals(transport).length, 1);
+      assert.equal(writes(transport), 1);
+    });
+  });
+
   test('the clock calls never write memory, erase the backup or turn the unit off', async () => {
     // And a coupled call leaves the reader in direct mode, whatever went wrong.
     const forbidden = [0x82, proto.cmd.ERASE_BDATA, 0xf8];
