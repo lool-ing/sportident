@@ -2558,14 +2558,18 @@ describe('station clock, contact, late replies and timing around the write', () 
       );
       assert.ok(err instanceof RangeError, `${set.name}: ${String(err)}`);
       assert.equal(first.ahead.length, 0, set.name);
-      // 500 ms before: the first write lands in 2099, 60 ms behind; its correction would not.
+      // The first write and its read-back land in 2099, 60 ms behind; the
+      // correction would not. A coupled set takes longer: it starts earlier.
       const late = linkedStation(
         (c) => (c === SET_MS ? 4 : 125),
         () => 4
       );
-      late.clock = new Date(2099, 11, 31, 23, 59, 59, 500).getTime();
-      await set(new SiMainStation(late.transport), new Date(late.clock), late.options);
+      const before = set === setStationTime ? 500 : 900;
+      late.clock = new Date(2099, 11, 31, 23, 59, 59, 1000 - before).getTime();
+      const t = await set(new SiMainStation(late.transport), new Date(late.clock), late.options);
       assert.equal(late.ahead.length, 1, set.name);
+      // The correction was due: the read-back is 60 ms behind, still in 2099.
+      assert.ok(t.offsetMs < -30 && t.offsetMs > -100, `${set.name}: ${t.offsetMs}`);
     }
   });
 
