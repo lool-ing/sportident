@@ -217,6 +217,17 @@ export function parseBackupBlock(block: Uint8Array, recLen: number): BackupRecor
   return records;
 }
 
+/**
+ * Records of the GET_BACKUP reply for the block at `address`, decoded only from
+ * the bytes before `pointer`: the rest of the last block is old data, not part
+ * of the backup. The reply itself is left as it is.
+ */
+function recordsBeforePointer(frame: number[], address: number, pointer: number): BackupRecord[] {
+  return parseBackupDataFrame(
+    frame.slice(0, FRAME_HEADER + BACKUP_PAYLOAD_HEADER + pointer - address)
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Main readout function
 // ---------------------------------------------------------------------------
@@ -227,7 +238,8 @@ export function parseBackupBlock(block: Uint8Array, recLen: number): BackupRecor
  * Protocol (pcprog §3.1, hardware-verified):
  *   1. GET_SYS_VAL[0x1C, 0x07] → the absolute next-free backup address.
  *   2. Walk GET_BACKUP from BACKUP_BASE_ADDRESS (0x100) up to that pointer in
- *      BLOCK_SIZE (128-byte) reads, parsing 8-byte records out of each.
+ *      BLOCK_SIZE (128-byte) reads, parsing 8-byte records out of each; the
+ *      last block only up to the pointer, as the bytes after it are old data.
  *   3. Cap at MAX_ITERATIONS reads (DoS mitigation); set overflow if
  *      the cap is hit.
  *
@@ -271,7 +283,7 @@ export async function readBackupMemory(station: ISiStation): Promise<{
       { command: proto.cmd.GET_BACKUP, parameters: [addrHi, addrMid, addrLo, BLOCK_SIZE] },
       1
     );
-    allRecords.push(...parseBackupDataFrame(backupResponses[0] ?? []));
+    allRecords.push(...recordsBeforePointer(backupResponses[0] ?? [], address, pointer));
   }
 
   return { records: allRecords, overflow: loopCapped };
@@ -564,7 +576,7 @@ export async function readCoupledBackupMemory(
         command: proto.cmd.GET_BACKUP,
         parameters: [addrHi, addrMid, addrLo, BLOCK_SIZE],
       });
-      allRecords.push(...parseBackupDataFrame(backupResponses[0] ?? []));
+      allRecords.push(...recordsBeforePointer(backupResponses[0] ?? [], address, pointer));
     }
 
     return { records: allRecords, overflow: loopCapped };
