@@ -12,10 +12,10 @@ happened when something goes wrong, a beep on request, and SI-Card 5 of
 series 1 read again.
 
 Tried on hardware with Node 26: coupled gets and sets of a BSF9 through a
-BSM8 and a BSM7, `expectSerial` included, direct sets on both readers,
-corrections included, and `signal` and `signalCoupled` on a BSM8 with BSF9
-units. `offsetMin`, a swapped unit and lost replies were tried against
-simulated replies only.
+BSM8 and a BSM7, direct sets on both readers, corrections included, and
+`signal` and `signalCoupled` on a BSM8 with BSF9 units. `expectSerial`,
+`offsetMin`, a swapped unit and lost replies were tried against simulated
+replies only.
 
 ### Added
 
@@ -23,7 +23,7 @@ simulated replies only.
   mode byte); `StationMode` is exported.
 - `setCoupledStationTime(station, date, { expectSerial })` refuses another
   unit on the reader before anything is written: `StationChangedError`
-  with `wrote: false`.
+  with `wrote: false`. Simulated only.
 - Sets return `before`, the clock as read before the write, when it could
   be read and timed.
 - `offsetMin` on all four clock calls keeps a station at UTC plus a fixed
@@ -33,8 +33,8 @@ simulated replies only.
   `stationCode` and `foundStationCode`; `ClockReadBackError` when a set was
   confirmed but its read-back failed (the clock is set);
   `ClockUnreadableError` when a coupled get finds no clock to read or time,
-  such as one never set. These, and `ClockWriteUnknownError` from a coupled set,
-  carry the unit: `stationCode`, `serialNumber` and `mode`.
+  such as one never set. These, and `ClockWriteUnknownError` from a coupled
+  set, carry the unit: `stationCode`, `serialNumber` and `mode`.
 - `signal(station, count)` makes the station in the USB port beep;
   `signalCoupled(station, count)` a coupled one. `signalCoupled` detects
   another unit only by a different station code, and only after the SIGNAL
@@ -56,8 +56,8 @@ simulated replies only.
 - Direct sets: when the USB reply time varies between the two SET_TIMEs,
   the correction can leave the station further off. On a BSM7 and a BSM8,
   two of six runs ended outside ±50 ms (between −91 and +21 ms); with
-  steady reply times all ended between −8 and +3 ms. The result says how far off
-  the station is. 0.2.0 behaves the same; see
+  steady reply times all ended between −8 and +3 ms. The result says how
+  far off the station is. 0.2.0 behaves the same; see
   [#29](https://github.com/lool-ing/sportident/issues/29).
 
 ### Fixed
