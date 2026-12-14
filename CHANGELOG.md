@@ -59,9 +59,12 @@ simulated replies only.
   that read-back, so check `offsetMs` and `uncertaintyMs`. That alone no
   longer makes `lool-station-clock --set` exit 2; a long read-back or an
   unconfirmed direct mode still does.
-- Clock calls, direct ones too, check the station code in every reply: a
-  correction answered by another code throws `ClockWriteUnknownError`,
-  even when the read-back after it looks right.
+- Clock calls, direct ones too, check the station code of every clock
+  reply against the first one (coupled calls: against the first memory
+  read). A correction answered by another code throws
+  `ClockWriteUnknownError`, even when the read-back after it looks right.
+  When a unit check after a write finds another unit, `StationChangedError`
+  with `wrote: true` comes first, after either write.
 - A set writes only after reads that all worked. Coupled calls read the
   unit's memory first, and only that read reports
   `CoupledStationAsleepError`. The clock reads before the first write and
