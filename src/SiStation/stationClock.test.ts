@@ -3077,7 +3077,9 @@ describe('station clock, contact, late replies and timing around the write', () 
     });
 
     test('signalWithinMs that is no limit throws before anything is sent', async () => {
-      for (const within of [-1, NaN, Infinity]) {
+      // An object with no string form too: the error is still a RangeError.
+      const odd = JSON.parse('{"toString":null}') as number;
+      for (const within of [-1, NaN, Infinity, odd]) {
         const s = lateStation();
         await assert.rejects(
           setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
@@ -3086,9 +3088,9 @@ describe('station clock, contact, late replies and timing around the write', () 
             signalWithinMs: within,
           }),
           RangeError,
-          `${within}`
+          typeof within
         );
-        assert.equal(s.transport.sent.length, 0, `${within}`);
+        assert.equal(s.transport.sent.length, 0);
       }
     });
 

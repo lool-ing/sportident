@@ -797,7 +797,7 @@ export async function setCoupledStationTime(
   const lead = leadOf(date, clock);
   const { expectSerial, signal = false, signalWithinMs } = options;
   if (signalWithinMs !== undefined && !(Number.isFinite(signalWithinMs) && signalWithinMs >= 0))
-    throw new RangeError(`signalWithinMs is a limit in ms, not ${signalWithinMs}`);
+    throw new RangeError('signalWithinMs is a limit: a finite number of ms, 0 or more');
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
     if (expectSerial !== undefined && info.serialNumber !== expectSerial)
