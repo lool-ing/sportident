@@ -2279,6 +2279,60 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
+  test('two small steps before the read-back kept, one back after it: no correction', async () => {
+    // GET_TIME n: [ms each way, step]. The read-back takes 300 ms; two redos
+    // over 250 ms step the computer's clock 8 ms ahead each (16 ms by the read
+    // kept, 40 ms); the unit check steps it 8 ms back.
+    const gets: Record<number, [number, number]> = {
+      1: [150, 0],
+      2: [130, 8],
+      3: [127, 8],
+      4: [20, 0],
+    };
+    let ahead = 0; // the steady clock minus the computer's clock
+    const s = linkedStation(
+      (c, n) => {
+        if (c === SET_MS) return 4;
+        if (c === SET_TIME) return 125;
+        const [leg, step] =
+          c === GET_TIME ? (gets[n] ?? [4, 0]) : c === GET_SYS_VAL && n === 2 ? [4, -8] : [4, 0];
+        ahead -= step;
+        return leg + step;
+      },
+      (c, n) => (c === GET_TIME ? (gets[n]?.[0] ?? 4) : 4)
+    );
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+      ...s.options,
+      elapsed: () => s.clock + ahead,
+    });
+    assert.equal(s.ahead.length, 1);
+  });
+
+  test('a pause inside the reading that would time the correction: not sent', async () => {
+    // 500 ms pass between the computer's clock and the steady one, in the second
+    // reading after the read-back's unit check (the first approves the read-back).
+    let nows = -1;
+    let pause = false;
+    const s = linkedStation(
+      (c) => (c === SET_MS ? 4 : c === SET_TIME ? 125 : 4),
+      (c, n) => ((nows = c === GET_SYS_VAL && n === 2 ? 0 : nows), 4)
+    );
+    const now = () => {
+      if (nows >= 0 && ++nows === 2) pause = true;
+      return s.clock;
+    };
+    const elapsed = () => {
+      if (pause) [pause, s.clock] = [false, s.clock + 500];
+      return s.clock;
+    };
+    await setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+      ...s.options,
+      now,
+      elapsed,
+    });
+    assert.equal(s.ahead.length, 1);
+  });
+
   test('the read-back is approved on one reading of the clocks, within its error handling', async () => {
     // The computer's clock fails on its second read after the read-back's unit check.
     let calls = -1;
