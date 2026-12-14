@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 
 import { proto } from '../constants.ts';
 import { render } from '../siProtocol.ts';
+import { NakError } from '../transport/errors.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
 import { SiMainStation } from './SiMainStation.ts';
 import { CoupledStationAsleepError, ReaderModeUnknownError } from './readBackup.ts';
@@ -208,10 +209,18 @@ describe('station signal', () => {
         return [0x02, 0xf9, 0x03, 0x00, 0x6b, 0x03, 0xf6, 0x6d, 0x03];
       return undefined;
     });
-    const started = performance.now();
-    await signalCoupled(new SiMainStation(transport), 3, fast);
-    // Sent again on the NAK, not after waiting out the attempt (some 200 ms).
-    assert.ok(performance.now() - started < 100, 'the NAK was not acted on');
+    // Each send's failure: the clock read is sent again on the NAK, not on a timeout.
+    const station = new SiMainStation(transport);
+    const failures: unknown[] = [];
+    const sendMessage = station.sendMessage.bind(station);
+    station.sendMessage = (...args) =>
+      sendMessage(...args).catch((e: unknown) => {
+        failures.push(e);
+        throw e;
+      });
+    await signalCoupled(station, 3, fast);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0] instanceof NakError, String(failures[0]));
     const { SET_MS, GET_TIME, SIGNAL } = proto.cmd;
     assert.deepEqual(commands(transport), [SET_MS, GET_TIME, GET_TIME, SIGNAL, SET_MS]);
   });
