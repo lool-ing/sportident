@@ -86,6 +86,10 @@ function clockOf({ now, elapsed, offsetMin }: ClockOptions): Clock {
   return { now: now ?? Date.now, elapsed: elapsed ?? now ?? (() => performance.now()), offsetMin };
 }
 
+/** A read is approved only after its unit check: the computer's clock must
+ * not have stepped from the start of the read until then. */
+const SETTLED = `the computer's clock stepped before the read was checked: no offset to show`;
+
 /** More than this between the two clocks over a round trip: `now` stepped. */
 const STEPPED_MS = 10;
 
@@ -488,6 +492,7 @@ async function writeTime(
   const rank = (e: unknown) =>
     e instanceof StationChangedError ? 2 : e instanceof OtherStationError ? 1 : 0;
   const verifiedRead = async () => {
+    const watch = stopwatch(clock);
     const read = await readQuick(send, clock, station).then(
       (t) => ({ t }),
       (error: unknown) => ({ error })
@@ -496,7 +501,10 @@ async function writeTime(
       (): unknown[] => [],
       (e: unknown) => [e]
     );
-    if ('t' in read && failed.length === 0) return read.t;
+    if ('t' in read && failed.length === 0) {
+      if (watch.stop().trip >= 0) return read.t;
+      failed.push(new Error(SETTLED));
+    }
     if ('error' in read) failed.unshift(read.error);
     throw failed.sort((a, b) => rank(b) - rank(a))[0];
   };
@@ -593,8 +601,10 @@ export async function getCoupledStationTime(
   const clock = clockOf(options);
   return withCoupledStation(station, options, async (send) => {
     const { code, ...info } = await readInfo(send);
+    const watch = stopwatch(clock);
     const t = await readQuick(send, clock, code);
     await checkUnit(send, { code, serialNumber: info.serialNumber }, false);
+    if (watch.stop().trip < 0) throw new Error(SETTLED);
     return { ...t, ...info };
   });
 }

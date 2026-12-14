@@ -1891,6 +1891,69 @@ describe('station clock, contact, late replies and timing around the write', () 
     }
   });
 
+  test('a computer clock stepped during the last unit check: no offset, no correction', async () => {
+    // The clock read was fine, but the result is approved only after the check.
+    const get = steppedOn(GET_SYS_VAL, 1, 1000);
+    await assert.rejects(
+      getCoupledStationTime(new SiMainStation(get.transport), get.options),
+      /stepped/
+    );
+    const set = steppedOn(GET_SYS_VAL, 2, 1000, 125);
+    await assert.rejects(
+      setCoupledStationTime(new SiMainStation(set.transport), new Date(set.clock), set.options),
+      ClockReadBackError
+    );
+    assert.equal(set.ahead.length, 1);
+  });
+
+  test('the 4-byte unit check answered as recorded on hardware', async () => {
+    // A BSF9, serial number 589859, code 107: the reply with its CRC, as it came.
+    const recorded = [0x02, 0x83, 0x07, 0x00, 0x6b, 0x00, 0x00, 0x09, 0x00, 0x23, 0xb3, 0x01, 0x03];
+    const transport = new FakeTransport((command, parameters) => {
+      if (command === SET_MS) return msReply(parameters);
+      if (command === GET_TIME) return frame(command, [0x00, 0x6b, ...SAT_PM_BYTES]);
+      if (parameters[1] === 0x04) return recorded;
+      return memoryOf(0x6b, 589859, parameters);
+    });
+    const t = await getCoupledStationTime(new SiMainStation(transport), fast);
+    assert.deepEqual([t.serialNumber, t.stationCode], [589859, 107]);
+  });
+
+  test('direct sets with SET_TIME replies that vary as measured: told as they are', async () => {
+    // Round trips of the first and the corrected SET_TIME, in ms, as measured
+    // on a BSM8 and a BSM7 in the USB port; the station takes the time at the
+    // start, middle or end of each. Its result must hold within its uncertainty,
+    // with one correction at most, whatever it leaves the station at.
+    const pairs = [
+      [82.1, 139.7],
+      [129.0, 177.2],
+      [127.2, 108.5],
+      [95.4, 73.1],
+      [106.5, 195.8],
+      [31.6, 82.7],
+    ];
+    for (const [first, second] of pairs)
+      for (const takenAt of [0.1, 0.5, 0.9]) {
+        const leg = (c: number, n: number, part: number) =>
+          c === SET_TIME ? (n === 0 ? first! : second!) * part : c === SET_MS ? 2 : 50;
+        const s = linkedStation(
+          (c, n) => leg(c, n, takenAt),
+          (c, n) => leg(c, n, 1 - takenAt)
+        );
+        const t = await setStationTime(
+          new SiMainStation(s.transport),
+          new Date(s.clock),
+          s.options
+        );
+        const name = `${first}/${second} ms, taken at ${takenAt}`;
+        assert.ok(s.ahead.length <= 2, name);
+        assert.ok(
+          Math.abs(t.offsetMs - s.truth) <= t.uncertaintyMs,
+          `${name}: ${t.offsetMs} vs ${s.truth}`
+        );
+      }
+  });
+
   test('a redo the computer clock stepped during does not void the read before it', async () => {
     const s = steppedOn(GET_TIME, 1, 190, 296);
     const t = await getStationTime(new SiMainStation(s.transport), s.options);
