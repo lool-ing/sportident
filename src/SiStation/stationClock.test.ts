@@ -3185,6 +3185,18 @@ describe('station clock, contact, late replies and timing around the write', () 
       }
     });
 
+    test('a signal that is no boolean throws before anything is sent', async () => {
+      const s = lateStation();
+      await assert.rejects(
+        setCoupledStationTime(new SiMainStation(s.transport), new Date(s.clock), {
+          ...s.options,
+          signal: 'false' as unknown as boolean,
+        }),
+        TypeError
+      );
+      assert.equal(s.transport.sent.length, 0);
+    });
+
     test('signal is read when the set is called', async () => {
       const s = lateStation();
       const options: { signal?: boolean; signalWithinMs?: number } = {

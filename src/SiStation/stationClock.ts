@@ -167,7 +167,8 @@ export type CoupledSetOptions = CoupledClockOptions & {
   /** Make the station beep once (SIGNAL, count 1) at the end of a set that
    * worked, in the same session: after the last read-back and unit check,
    * and only when every SET_TIME was confirmed, with no step of the
-   * computer's clock while it went. Default false. */
+   * computer's clock while it went. Default false; anything but a boolean
+   * throws a TypeError before anything is sent. */
   signal?: boolean;
   /** With `signal`, beep only when `abs(offsetMs) + uncertaintyMs` is at most
    * this, the limit that makes the time good: one decision for beep and time
@@ -803,6 +804,7 @@ export async function setCoupledStationTime(
   const clock = clockOf(options);
   const lead = leadOf(date, clock);
   const { expectSerial, signal = false, signalWithinMs } = options;
+  if (typeof signal !== 'boolean') throw new TypeError('signal is true or false');
   if (signalWithinMs !== undefined && !(Number.isFinite(signalWithinMs) && signalWithinMs >= 0))
     throw new RangeError('signalWithinMs is a limit: a finite number of ms, 0 or more');
   return withCoupledStation(station, options, async (send) => {
