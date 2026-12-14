@@ -533,6 +533,9 @@ export async function checkUnit(
     false,
     true
   );
+  // Another command's reply first: its bytes are no serial number.
+  if (frame.length > 0 && frame[0] !== proto.cmd.GET_SYS_VAL)
+    throw new OtherCommandError(`a reply of another command to GET_SYS_VAL: ${hex(frame)}`);
   const found = serialOf(frame);
   if (found !== undefined && found !== serialNumber)
     throw new StationChangedError(serialNumber, found, wrote, code, codeOf(frame));

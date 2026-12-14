@@ -2011,6 +2011,28 @@ describe('station clock, contact, late replies and timing around the write', () 
       assert.equal(swapped.sent.at(-1), SET_MS);
     });
 
+    test('replies a step behind: a clock reply is no serial number', async () => {
+      // A late reply to the unit's memory comes for GET_TIME; the clock's reply,
+      // year 00, for the unit check, where its bytes could read as a serial number.
+      const { station } = loose(
+        () => 101,
+        (c, p, f) =>
+          c === GET_TIME
+            ? memoryOf(31, 101, [0x00, 0x04]).slice(1, -3)
+            : c === GET_SYS_VAL && p[1] === 0x04
+              ? [GET_TIME, 9, 0x00, 31, 0, 1, 1, 0x00, 0x0f, 0x43, 0x80]
+              : f
+      );
+      const err: unknown = await getCoupledStationTime(station, {
+        ...fast,
+        now: () => SAT_PM.getTime(),
+      }).then(
+        () => assert.fail('resolved'),
+        (e: unknown) => e
+      );
+      assert.ok(!(err instanceof StationChangedError), String(err));
+    });
+
     test('signalCoupled: a cut 128-byte reply to the unit check gets no SIGNAL', async () => {
       // The 4-byte check gets the first 9 bytes of a 128-byte reply from unit
       // 101, its length byte and all; unit 102 is on the reader.
