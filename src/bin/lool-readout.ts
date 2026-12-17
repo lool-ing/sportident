@@ -90,12 +90,13 @@ Options:
   --help, -h               Show this help.
 
 Exit codes:
-  0   Clean shutdown (SIGINT, --once after a successful card read, or
+  0   Clean shutdown (SIGINT, SIGTERM, --once after a successful card read, or
       --replay match).
   1   Fatal initialisation failure (bad --device, unknown arg, replay diff).
-  3   The device closed during a card read. A structured
-      connection_changed/error NDJSON event is emitted before exit. Other
-      card-read errors emit that event and readout goes on.
+  3   The device was lost, idle or during a card read (also with --once).
+      A connection_changed NDJSON event (closed, or error) is emitted before
+      exit. Other card-read errors emit that event and readout goes on.
+  With --record, both files are complete before any exit.
 `;
 
 export const parseArgs = (argv: string[]): CliOpts => {
@@ -248,6 +249,9 @@ export const wireReadout = (
         state,
         ...(err?.message ? { error: err.message } : {}),
       });
+      // The device went away while idle too. Our own shutdown closes the
+      // station as well, but it has already taken its exit code (see makeShutdown).
+      if (state === 'closed') void shutdown(3);
     }
   );
 
@@ -269,6 +273,34 @@ export const wireReadout = (
   };
   station.on('error', report('card-read error'));
   transport.on('error', report('serial error'));
+};
+
+/**
+ * The way out of the process: closes the station, then flushes the recording,
+ * then exits. The first code wins: closing the station on a Ctrl-C emits
+ * `closed`, which must not turn into exit 3.
+ */
+export const makeShutdown = (o: {
+  closeStation: () => Promise<void>;
+  closeRecord: () => Promise<void>;
+  exit: (code: number) => void;
+}): ((code: number) => Promise<void>) => {
+  let code: number | undefined;
+  return async (c: number): Promise<void> => {
+    if (code !== undefined) return;
+    code = c;
+    try {
+      await o.closeStation();
+    } catch {
+      // best-effort
+    }
+    try {
+      await o.closeRecord();
+    } catch {
+      // best-effort
+    }
+    o.exit(code);
+  };
 };
 
 const main = async (): Promise<void> => {
@@ -329,29 +361,23 @@ const main = async (): Promise<void> => {
     measureSiacBattery: opts.measureSiacBattery,
   });
 
-  // Centralised shutdown: closes station then sinks (flushing RecordSink) then exits.
-  const shutdown = async (code: number): Promise<void> => {
-    try {
-      await station.close();
-    } catch {
-      // best-effort
-    }
-    if (opts.record !== undefined) {
-      try {
-        await (emitter as RecordSink).close();
-      } catch {
-        // best-effort
-      }
-    }
-    process.exit(code);
+  const closeRecord = async (): Promise<void> => {
+    if (opts.record !== undefined) await (emitter as RecordSink).close();
   };
+  const shutdown = makeShutdown({
+    closeStation: () => station.close(),
+    closeRecord,
+    exit: (code) => process.exit(code),
+  });
 
   wireReadout(station, transport, emitter, opts, shutdown);
 
-  // SIGINT: close cleanly, exit 0.
-  process.on('SIGINT', () => {
-    void shutdown(0);
-  });
+  // SIGINT / SIGTERM: close cleanly, exit 0.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => {
+      void shutdown(0);
+    });
+  }
 
   // Ensure piped stdout writes don't drop on
   // SIGTERM. Best-effort; the type cast accounts for the internal _handle.
@@ -363,13 +389,20 @@ const main = async (): Promise<void> => {
     // best-effort; ignore
   }
 
-  await transport.open();
-  const baud = await readCardsAtBaud({
-    transport,
-    readCards: () => station.readCards(),
-    path: opts.device,
-    baud: opts.baud,
-  });
+  let baud: Awaited<ReturnType<typeof readCardsAtBaud>>;
+  try {
+    await transport.open();
+    baud = await readCardsAtBaud({
+      transport,
+      readCards: () => station.readCards(),
+      path: opts.device,
+      baud: opts.baud,
+    });
+  } catch (err) {
+    // The fatal handler exits at once: flush the recording first.
+    await closeRecord().catch(() => undefined);
+    throw err;
+  }
   if (opts.baud === 'auto') emitDiagnostic(`station answered at ${baud} baud`);
   // Stay alive listening for cards until SIGINT or --once mode triggers exit
   // via cardRead handler.

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
-import { wireReadout } from './lool-readout.ts';
+import { makeShutdown, wireReadout } from './lool-readout.ts';
 import { NdjsonEmitter } from '../output/ndjson.ts';
 import type { SiMainStation } from '../SiStation/SiMainStation.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
@@ -68,4 +68,68 @@ test('an unsupported card gives a card_unsupported line', () => {
     [e.event, e.card_number, e.detect_command, e.card_series_byte],
     ['card_unsupported', 3_500_000, 0xe8, 0x0f]
   );
+});
+
+test('the device closing while idle exits 3; our own shutdown keeps its code', async () => {
+  const station = new EventEmitter();
+  const emitter = new NdjsonEmitter({ device_path: '/dev/test', out: () => undefined });
+  const exits: number[] = [];
+  const shutdown = makeShutdown({
+    closeStation: async () => void station.emit('connectionChanged', 'closed'), // as station.close() does
+    closeRecord: async () => undefined,
+    exit: (code) => void exits.push(code),
+  });
+  wireReadout(
+    station as unknown as SiMainStation,
+    new EventEmitter() as unknown as ISerialTransport,
+    emitter,
+    { once: false },
+    shutdown
+  );
+
+  // Ctrl-C: closing the station emits 'closed', which must not change the code.
+  await shutdown(0);
+  assert.deepStrictEqual(exits, [0]);
+
+  // Unplugged while idle, on a fresh process.
+  exits.length = 0;
+  const station2 = new EventEmitter();
+  const shutdown2 = makeShutdown({
+    closeStation: async () => undefined,
+    closeRecord: async () => undefined,
+    exit: (code) => void exits.push(code),
+  });
+  wireReadout(
+    station2 as unknown as SiMainStation,
+    new EventEmitter() as unknown as ISerialTransport,
+    emitter,
+    { once: false },
+    shutdown2
+  );
+  station2.emit('connectionChanged', 'closed');
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(exits, [3]);
+});
+
+test('--once: a read card exits 0, even though closing the station emits closed', async () => {
+  const station = new EventEmitter();
+  const emitter = new NdjsonEmitter({ device_path: '/dev/test', out: () => undefined });
+  const exits: number[] = [];
+  const shutdown = makeShutdown({
+    closeStation: async () => void station.emit('connectionChanged', 'closed'),
+    closeRecord: async () => undefined,
+    exit: (code) => void exits.push(code),
+  });
+  wireReadout(
+    station as unknown as SiMainStation,
+    new EventEmitter() as unknown as ISerialTransport,
+    emitter,
+    { once: true },
+    shutdown
+  );
+  const card = new SiCard9(si9.cardData.cardNumber as number);
+  card.decodeFromStorage(si9.storageData);
+  station.emit('cardRead', card);
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(exits, [0]);
 });
