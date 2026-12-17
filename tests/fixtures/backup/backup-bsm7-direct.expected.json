@@ -1,0 +1,51 @@
+{
+  "fixture": "backup-bsm7-direct",
+  "note": "Extract of a private lab capture: the system data request and reply read directly over USB. Card numbers other than the lab's own cards are replaced by invented ones with the same series byte; the frames were re-checksummed after that. Each fact says whether it was seen on hardware (verified) or not (unverified).",
+  "station": {
+    "model": {
+      "value": "BSM7",
+      "status": "verified",
+      "evidence": "Config+ 2.12.0 device panel"
+    },
+    "serial": {
+      "value": 172867,
+      "status": "verified",
+      "evidence": "system data bytes 0x00-0x03; matches Config+ device panel"
+    },
+    "firmware": {
+      "value": "656",
+      "status": "verified",
+      "evidence": "system data bytes 0x05-0x07; matches Config+ device panel"
+    },
+    "code": {
+      "value": 10,
+      "status": "verified",
+      "evidence": "system data bytes 0x72 and 0x73 bits 6-7"
+    },
+    "modeByte0x71": {
+      "value": 5,
+      "status": "verified",
+      "evidence": "system data reply"
+    },
+    "flags0x74": {
+      "value": 5,
+      "status": "verified",
+      "evidence": "system data reply"
+    }
+  },
+  "backupPointer": {
+    "value": 1792,
+    "status": "verified",
+    "evidence": "system data bytes 0x1C 0x1D 0x21 0x22 in the reply"
+  },
+  "overflowFlag0x3D": {
+    "value": 0,
+    "status": "verified",
+    "evidence": "system data byte 0x3D in the reply"
+  },
+  "records": {
+    "value": null,
+    "status": "unverified",
+    "evidence": "not decoded: a readout station stores card images, not 8-byte punches (lool-ing/sportident#44). The card image blocks are left out because they hold card holder data."
+  }
+}

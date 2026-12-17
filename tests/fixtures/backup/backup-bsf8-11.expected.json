@@ -1,0 +1,787 @@
+{
+  "fixture": "backup-bsf8-11",
+  "note": "Extract of a private lab capture: the system data request and reply and one pass of GET_BACKUP blocks read by SPORTident Config+ 2.12.0 through a BSM8 (remote). Card numbers other than the lab's own cards are replaced by invented ones with the same series byte; the frames were re-checksummed after that. Each fact says whether it was seen on hardware (verified) or not (unverified).",
+  "station": {
+    "model": {
+      "value": "BSF8",
+      "status": "verified",
+      "evidence": "Config+ 2.12.0 device panel"
+    },
+    "serial": {
+      "value": 120097,
+      "status": "verified",
+      "evidence": "system data bytes 0x00-0x03; matches Config+ device panel"
+    },
+    "firmware": {
+      "value": "656",
+      "status": "verified",
+      "evidence": "system data bytes 0x05-0x07; matches Config+ device panel"
+    },
+    "code": {
+      "value": 11,
+      "status": "verified",
+      "evidence": "system data bytes 0x72 and 0x73 bits 6-7"
+    },
+    "modeByte0x71": {
+      "value": 4,
+      "status": "verified",
+      "evidence": "system data reply"
+    },
+    "flags0x74": {
+      "value": 1,
+      "status": "verified",
+      "evidence": "system data reply"
+    }
+  },
+  "backupPointer": {
+    "value": 840,
+    "status": "verified",
+    "evidence": "system data bytes 0x1C 0x1D 0x21 0x22 in the reply"
+  },
+  "overflowFlag0x3D": {
+    "value": 0,
+    "status": "verified",
+    "evidence": "system data byte 0x3D in the reply"
+  },
+  "records": {
+    "status": "verified",
+    "evidence": "Before the card numbers were swapped, the library's records matched Config+ 2.12.0's backup list row for row: 73 rows, card number, date and time (Config+ ErrC/ErrA = no valid time). Swapped card numbers are synthetic.",
+    "value": [
+      {
+        "card": 8044576,
+        "lab": false,
+        "year": 2026,
+        "month": 10,
+        "day": 3,
+        "halfDay": "pm",
+        "secondsInHalfDay": 9688,
+        "subSecond": 209
+      },
+      {
+        "card": 8044577,
+        "lab": false,
+        "year": 2026,
+        "month": 10,
+        "day": 4,
+        "halfDay": "am",
+        "secondsInHalfDay": 28168,
+        "subSecond": 97
+      },
+      {
+        "card": 1425442,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 10,
+        "halfDay": "pm",
+        "secondsInHalfDay": 41026,
+        "subSecond": 111
+      },
+      {
+        "card": 1425442,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 11,
+        "halfDay": "am",
+        "secondsInHalfDay": 40426,
+        "subSecond": 123
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 11,
+        "halfDay": "am",
+        "secondsInHalfDay": 41243,
+        "subSecond": 155
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 11,
+        "halfDay": "pm",
+        "secondsInHalfDay": 14371,
+        "subSecond": 50
+      },
+      {
+        "card": 449187,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 34539,
+        "subSecond": 155
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 38722,
+        "subSecond": 147
+      },
+      {
+        "card": 8568857,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 38968,
+        "subSecond": 48
+      },
+      {
+        "card": 8568852,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39003,
+        "subSecond": 253
+      },
+      {
+        "card": 349162,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39212,
+        "subSecond": 47
+      },
+      {
+        "card": 1425442,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39234,
+        "subSecond": 67
+      },
+      {
+        "card": 8568851,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39364,
+        "subSecond": 239
+      },
+      {
+        "card": 2015246,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39390,
+        "subSecond": 180
+      },
+      {
+        "card": 7520271,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39395,
+        "subSecond": 112
+      },
+      {
+        "card": 8568838,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39457,
+        "subSecond": 37
+      },
+      {
+        "card": 8241161,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39550,
+        "subSecond": 45
+      },
+      {
+        "card": 1294372,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39553,
+        "subSecond": 120
+      },
+      {
+        "card": 8044556,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39588,
+        "subSecond": 137
+      },
+      {
+        "card": 8110104,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39591,
+        "subSecond": 168
+      },
+      {
+        "card": 8044549,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39593,
+        "subSecond": 2
+      },
+      {
+        "card": 8568845,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39659,
+        "subSecond": 13
+      },
+      {
+        "card": 8175653,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39715,
+        "subSecond": 120
+      },
+      {
+        "card": 8306726,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 64119,
+        "subSecond": 15
+      },
+      {
+        "card": 8306709,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39799,
+        "subSecond": 35
+      },
+      {
+        "card": 639015,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39805,
+        "subSecond": 10
+      },
+      {
+        "card": 8568854,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39844,
+        "subSecond": 1
+      },
+      {
+        "card": 2146321,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39875,
+        "subSecond": 46
+      },
+      {
+        "card": 8437768,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 39955,
+        "subSecond": 36
+      },
+      {
+        "card": 8568835,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40018,
+        "subSecond": 122
+      },
+      {
+        "card": 8044546,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40118,
+        "subSecond": 117
+      },
+      {
+        "card": 8044560,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40436,
+        "subSecond": 190
+      },
+      {
+        "card": 8568855,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40442,
+        "subSecond": 122
+      },
+      {
+        "card": 8044551,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40558,
+        "subSecond": 207
+      },
+      {
+        "card": 9879570,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40636,
+        "subSecond": 142
+      },
+      {
+        "card": 8568832,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 40992,
+        "subSecond": 147
+      },
+      {
+        "card": 8241156,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 41027,
+        "subSecond": 93
+      },
+      {
+        "card": 1425434,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 12,
+        "halfDay": "am",
+        "secondsInHalfDay": 41282,
+        "subSecond": 46
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 225,
+        "subSecond": 101
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 263,
+        "subSecond": 89
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 622,
+        "subSecond": 166
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 648,
+        "subSecond": 74
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 707,
+        "subSecond": 102
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 766,
+        "subSecond": 69
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 788,
+        "subSecond": 254
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 947,
+        "subSecond": 161
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 1084,
+        "subSecond": 239
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 1158,
+        "subSecond": 229
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 1208,
+        "subSecond": 90
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 1239,
+        "subSecond": 223
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 1495,
+        "subSecond": 143
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 10864,
+        "subSecond": 63
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 10987,
+        "subSecond": 241
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11061,
+        "subSecond": 160
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11212,
+        "subSecond": 235
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11541,
+        "subSecond": 196
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11552,
+        "subSecond": 255
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11590,
+        "subSecond": 120
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11652,
+        "subSecond": 76
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11710,
+        "subSecond": 232
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11720,
+        "subSecond": 58
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11767,
+        "subSecond": 171
+      },
+      {
+        "card": 7501996,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11913,
+        "subSecond": 145
+      },
+      {
+        "card": 7501996,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 11942,
+        "subSecond": 73
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 12035,
+        "subSecond": 234
+      },
+      {
+        "card": 7501996,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 12084,
+        "subSecond": 82
+      },
+      {
+        "card": 7520257,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 26908,
+        "subSecond": 48
+      },
+      {
+        "card": 8535005,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 32788,
+        "subSecond": 66
+      },
+      {
+        "card": 1425435,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 36291,
+        "subSecond": 7
+      },
+      {
+        "card": 1425435,
+        "lab": false,
+        "year": 2026,
+        "month": 12,
+        "day": 13,
+        "halfDay": "pm",
+        "secondsInHalfDay": 36478,
+        "subSecond": 115
+      },
+      {
+        "card": 14889,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 14,
+        "halfDay": "pm",
+        "secondsInHalfDay": 14743,
+        "subSecond": 39
+      },
+      {
+        "card": 25093,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 14,
+        "halfDay": "pm",
+        "secondsInHalfDay": 14745,
+        "subSecond": 31
+      },
+      {
+        "card": 7501996,
+        "lab": true,
+        "year": 2026,
+        "month": 12,
+        "day": 14,
+        "halfDay": "pm",
+        "secondsInHalfDay": 27318,
+        "subSecond": 18
+      }
+    ]
+  },
+  "configPlusRows": {
+    "value": 73,
+    "status": "verified",
+    "evidence": "rows in Config+ 2.12.0's backup list and CSV export"
+  }
+}

@@ -1,0 +1,6 @@
+# Extract for lool-ing/sportident#46 from a private lab capture (backup-bsm7-overflow), 2026-12-13T20:43:08.614Z
+# device: BSM7 serial 172867, direct over USB
+# Format: directional transcript ('out <hex>' for sends, 'in <hex>' for receives), chronological. Only the frames the backup decoder needs.
+# Race cards' numbers in GET_BACKUP replies are replaced by invented ones (same series byte); those frames are re-checksummed.
+out FF 02 83 02 00 80 BF 17 03
+in 02 83 83 00 0A 00 00 02 A3 43 F7 36 35 36 10 07 0E 91 97 80 20 B5 4B 08 4E FA 28 19 04 0A 00 6D DD 00 00 00 18 04 FF 03 80 00 00 00 00 00 00 00 00 00 4D 70 FF FF FF 00 80 C1 00 06 C2 BA 00 00 00 00 FF 01 D3 F1 00 24 03 F4 FF FF 19 99 05 1E 7F F8 85 0C 05 01 99 84 6C 10 FF FF FF FF 00 00 2B E7 FF FF FF 00 30 30 30 35 7D 20 38 00 00 00 00 00 FF FF FF FF 30 05 0A 37 05 1A 0A 04 00 71 36 00 38 42 00 F0 B1 28 03
