@@ -284,7 +284,11 @@ export const makeShutdown = (o: {
   closeStation: () => Promise<void>;
   closeRecord: () => Promise<void>;
   exit: (code: number) => void;
-}): ((code: number) => Promise<void>) & { code: () => number | undefined; force: () => void } => {
+}): ((code: number) => Promise<void>) & {
+  code: () => number | undefined;
+  force: () => void;
+  signal: () => void;
+} => {
   let code: number | undefined;
   const shutdown = async (c: number): Promise<void> => {
     if (code !== undefined) return;
@@ -308,18 +312,28 @@ export const makeShutdown = (o: {
   const force = (): void => {
     if (code !== undefined) o.exit(code);
   };
-  return Object.assign(shutdown, { code: () => code, force });
+  // SIGINT / SIGTERM: the first asks for a clean stop (an exit code already
+  // taken, say a failure that is flushing the recording, stays), the second forces.
+  let signals = 0;
+  const signal = (): void => {
+    if (++signals > 1) force();
+    else void shutdown(0);
+  };
+  return Object.assign(shutdown, { code: () => code, force, signal });
 };
 
 /**
  * Exit code for a failure while starting. Once the port is open, a close or an
  * I/O error (a write to an unplugged adapter fails with EIO, or with the
- * binding's "Input/output error ... drain" before the close is seen) is a lost
+ * binding's "Input/output error, cannot drain" before the close is seen) is a lost
  * device (3). Before it, open() itself fails with "Input/output error" for a
  * device node with no hardware behind it: a bad --device (1).
  */
 export const startupExitCode = (err: unknown, opened: boolean): number =>
-  opened && (err instanceof DeviceClosedError || /\bEIO\b|input\/output error/i.test(String(err)))
+  opened &&
+  (err instanceof DeviceClosedError ||
+    (err as NodeJS.ErrnoException).code === 'EIO' ||
+    /input\/output error, cannot drain/i.test(String(err)))
     ? 3
     : 1;
 
@@ -398,8 +412,7 @@ const main = async (): Promise<void> => {
     // SIGINT / SIGTERM: close cleanly, exit 0.
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       process.on(signal, () => {
-        if (shutdown.code() !== undefined) shutdown.force();
-        else void shutdown(0);
+        shutdown.signal();
       });
     }
 

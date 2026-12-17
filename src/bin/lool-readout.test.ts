@@ -165,3 +165,44 @@ test('a second signal exits at once with the first code when closing hangs', asy
   fresh.force(); // no code taken yet: nothing to force
   assert.deepStrictEqual(exits, [0]);
 });
+
+test('startup exit code: errno code and the binding drain error count, a path with EIO does not', () => {
+  const errno = Object.assign(new Error('write failed'), { code: 'EIO' });
+  assert.strictEqual(startupExitCode(errno, true), 3);
+  assert.strictEqual(
+    startupExitCode(new Error('Error: Input/output error, cannot drain'), true),
+    3
+  );
+  const timeout = new Error(
+    'No answer from the station on /dev/EIO at 38400 baud (Send timed out)'
+  );
+  assert.strictEqual(startupExitCode(timeout, true), 1);
+});
+
+test('the first signal during a failure shutdown waits for it; only the second forces', async () => {
+  const exits: number[] = [];
+  const onExit = (code: number): void => void exits.push(code);
+  let release: () => void = () => undefined;
+  const shutdown = makeShutdown({
+    closeStation: async () => undefined,
+    closeRecord: () => new Promise<void>((resolve) => (release = resolve)), // flushing
+    exit: onExit,
+  });
+  void shutdown(1); // a startup failure is flushing the recording
+  await new Promise((r) => setTimeout(r, 20));
+  shutdown.signal();
+  assert.deepStrictEqual(exits, [], 'the first signal does not cut the flush short');
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(exits, [1]);
+
+  const hung = makeShutdown({
+    closeStation: () => new Promise<void>(() => undefined),
+    closeRecord: async () => undefined,
+    exit: onExit,
+  });
+  hung.signal();
+  await new Promise((r) => setTimeout(r, 20));
+  hung.signal();
+  assert.deepStrictEqual(exits, [1, 0]);
+});
