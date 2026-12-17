@@ -219,7 +219,7 @@ const captureBenchReplay = async (basename: string): Promise<string[]> => {
   station.on('frameError', (err: FrameError) => emitter.frame_error(err));
 
   await transport.open();
-  await station.readCards();
+  await station.readCards({ reprogram: true });
   await transport.pumpRemaining();
   await new Promise((r) => setTimeout(r, 80));
   await station.close();
