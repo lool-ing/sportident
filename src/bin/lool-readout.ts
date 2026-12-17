@@ -284,9 +284,9 @@ export const makeShutdown = (o: {
   closeStation: () => Promise<void>;
   closeRecord: () => Promise<void>;
   exit: (code: number) => void;
-}): ((code: number) => Promise<void>) & { started: () => boolean } => {
+}): ((code: number) => Promise<void>) => {
   let code: number | undefined;
-  const shutdown = async (c: number): Promise<void> => {
+  return async (c: number): Promise<void> => {
     if (code !== undefined) return;
     code = c;
     // The code is taken at once; closing waits a tick so the error of a read
@@ -304,7 +304,6 @@ export const makeShutdown = (o: {
     }
     o.exit(code);
   };
-  return Object.assign(shutdown, { started: () => code !== undefined });
 };
 
 const main = async (): Promise<void> => {
@@ -339,6 +338,7 @@ const main = async (): Promise<void> => {
   emitter.connection_changed({ state: 'opening' });
 
   let station: SiMainStation | undefined;
+  let signalled = false;
   const closeRecord = async (): Promise<void> => {
     if (opts.record !== undefined) await (emitter as RecordSink).close();
   };
@@ -381,6 +381,7 @@ const main = async (): Promise<void> => {
     // SIGINT / SIGTERM: close cleanly, exit 0.
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       process.on(signal, () => {
+        signalled = true;
         void shutdown(0);
       });
     }
@@ -406,9 +407,9 @@ const main = async (): Promise<void> => {
     // Stay alive listening for cards until SIGINT or --once mode triggers exit
     // via cardRead handler.
   } catch (err) {
-    // A signal or an unplug may have taken the exit code already (and aborted
-    // this very start); then it is not a startup failure.
-    if (!shutdown.started()) {
+    // A signal took the exit code (and aborted this very start): not a failure.
+    // A lost device may have taken it too (3); the cause is still reported.
+    if (!signalled) {
       const message = err instanceof Error ? err.message : String(err);
       try {
         emitter.connection_changed({ state: 'error', error: message });
