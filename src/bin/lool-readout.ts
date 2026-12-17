@@ -338,7 +338,7 @@ export const startupExitCode = (err: unknown, opened: boolean): number =>
   opened &&
   (err instanceof DeviceClosedError ||
     (err as NodeJS.ErrnoException).code === 'EIO' ||
-    /input\/output error, cannot drain/i.test(String(err)))
+    (err instanceof Error && /^Input\/output error, cannot drain$/i.test(err.message)))
     ? 3
     : 1;
 
