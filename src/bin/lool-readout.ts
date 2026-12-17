@@ -90,12 +90,13 @@ Options:
   --help, -h               Show this help.
 
 Exit codes:
-  0   Clean shutdown (SIGINT, --once after a successful card read, or
+  0   Clean shutdown (SIGINT, SIGTERM, --once after a successful card read, or
       --replay match).
   1   Fatal initialisation failure (bad --device, unknown arg, replay diff).
-  3   The device closed during a card read. A structured
-      connection_changed/error NDJSON event is emitted before exit. Other
-      card-read errors emit that event and readout goes on.
+  3   The device was lost, idle or during a card read (also with --once).
+      A connection_changed NDJSON event (closed, or error) is emitted before
+      exit. Other card-read errors emit that event and readout goes on.
+  With --record, both files are complete before any exit.
 `;
 
 export const parseArgs = (argv: string[]): CliOpts => {
@@ -248,6 +249,9 @@ export const wireReadout = (
         state,
         ...(err?.message ? { error: err.message } : {}),
       });
+      // The device went away while idle too. Our own shutdown closes the
+      // station as well, but it has already taken its exit code (see makeShutdown).
+      if (state === 'closed') void shutdown(3);
     }
   );
 
@@ -270,6 +274,73 @@ export const wireReadout = (
   station.on('error', report('card-read error'));
   transport.on('error', report('serial error'));
 };
+
+/**
+ * The way out of the process: closes the station, then flushes the recording,
+ * then exits. The first code wins: closing the station on a Ctrl-C emits
+ * `closed`, which must not turn into exit 3.
+ */
+export const makeShutdown = (o: {
+  closeStation: () => Promise<void>;
+  closeRecord: () => Promise<void>;
+  exit: (code: number) => void;
+  /** Longest wait for closeStation: closing a dead adapter may never return. */
+  closeTimeoutMs?: number;
+}): ((code: number) => Promise<void>) & {
+  code: () => number | undefined;
+  force: () => void;
+  signal: () => void;
+} => {
+  let code: number | undefined;
+  const shutdown = async (c: number): Promise<void> => {
+    if (code !== undefined) return;
+    code = c;
+    // The code is taken at once; closing waits a tick so the error of a read
+    // that the close cut off is reported (and recorded) first.
+    await new Promise((resolve) => setImmediate(resolve));
+    try {
+      await Promise.race([
+        o.closeStation(),
+        new Promise<void>((resolve) => setTimeout(resolve, o.closeTimeoutMs ?? 2000)),
+      ]);
+    } catch {
+      // best-effort
+    }
+    try {
+      await o.closeRecord();
+    } catch {
+      // best-effort
+    }
+    o.exit(code);
+  };
+  // A second Ctrl-C / SIGTERM: leave now, whatever is still closing.
+  const force = (): void => {
+    if (code !== undefined) o.exit(code);
+  };
+  // SIGINT / SIGTERM: the first asks for a clean stop (an exit code already
+  // taken, say a failure that is flushing the recording, stays), the second forces.
+  let signals = 0;
+  const signal = (): void => {
+    if (++signals > 1) force();
+    else void shutdown(0);
+  };
+  return Object.assign(shutdown, { code: () => code, force, signal });
+};
+
+/**
+ * Exit code for a failure while starting. Once the port is open, a close or an
+ * I/O error (a write to an unplugged adapter fails with EIO, or with the
+ * binding's "Input/output error, cannot drain" before the close is seen) is a lost
+ * device (3). Before it, open() itself fails with "Input/output error" for a
+ * device node with no hardware behind it: a bad --device (1).
+ */
+export const startupExitCode = (err: unknown, opened: boolean): number =>
+  opened &&
+  (err instanceof DeviceClosedError ||
+    (err as NodeJS.ErrnoException).code === 'EIO' ||
+    (err instanceof Error && /^Input\/output error, cannot drain$/i.test(err.message)))
+    ? 3
+    : 1;
 
 const main = async (): Promise<void> => {
   const opts = parseArgs(process.argv.slice(2));
@@ -302,77 +373,91 @@ const main = async (): Promise<void> => {
 
   emitter.connection_changed({ state: 'opening' });
 
-  const transport = new SerialTransport({ path: opts.device, baudRate: initialBaud(opts.baud) });
-
-  // When recording, intercept BOTH transport pathways via a thin Proxy so the
-  // sink sees every wire chunk in both directions. The proxy wraps `send`
-  // (records the chunk first, then delegates) and leaves the rest of the
-  // ISerialTransport surface intact via Reflect.get fallthrough.
-  let activeTransport: typeof transport = transport;
-  if (opts.record !== undefined) {
-    const sink = emitter as RecordSink;
-    transport.on('data', (bytes: number[]) => sink.onRawReceive(bytes));
-    activeTransport = new Proxy(transport, {
-      get(target, prop, receiver) {
-        if (prop === 'send') {
-          return (bytes: number[]): Promise<void> => {
-            sink.onRawSend(bytes);
-            return target.send(bytes);
-          };
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-  }
-
-  const station = new SiMainStation(activeTransport, {
-    measureSiacBattery: opts.measureSiacBattery,
-  });
-
-  // Centralised shutdown: closes station then sinks (flushing RecordSink) then exits.
-  const shutdown = async (code: number): Promise<void> => {
-    try {
-      await station.close();
-    } catch {
-      // best-effort
-    }
-    if (opts.record !== undefined) {
-      try {
-        await (emitter as RecordSink).close();
-      } catch {
-        // best-effort
-      }
-    }
-    process.exit(code);
+  let station: SiMainStation | undefined;
+  let opened = false;
+  const closeRecord = async (): Promise<void> => {
+    if (opts.record !== undefined) await (emitter as RecordSink).close();
   };
-
-  wireReadout(station, transport, emitter, opts, shutdown);
-
-  // SIGINT: close cleanly, exit 0.
-  process.on('SIGINT', () => {
-    void shutdown(0);
+  const shutdown = makeShutdown({
+    closeStation: async () => void (await station?.close()),
+    closeRecord,
+    exit: (code) => process.exit(code),
   });
 
-  // Ensure piped stdout writes don't drop on
-  // SIGTERM. Best-effort; the type cast accounts for the internal _handle.
   try {
-    (
-      process.stdout as unknown as { _handle?: { setBlocking?: (b: boolean) => void } }
-    )._handle?.setBlocking?.(true);
-  } catch {
-    // best-effort; ignore
-  }
+    const transport = new SerialTransport({ path: opts.device, baudRate: initialBaud(opts.baud) });
 
-  await transport.open();
-  const baud = await readCardsAtBaud({
-    transport,
-    readCards: () => station.readCards(),
-    path: opts.device,
-    baud: opts.baud,
-  });
-  if (opts.baud === 'auto') emitDiagnostic(`station answered at ${baud} baud`);
-  // Stay alive listening for cards until SIGINT or --once mode triggers exit
-  // via cardRead handler.
+    // When recording, intercept BOTH transport pathways via a thin Proxy so the
+    // sink sees every wire chunk in both directions. The proxy wraps `send`
+    // (records the chunk first, then delegates) and leaves the rest of the
+    // ISerialTransport surface intact via Reflect.get fallthrough.
+    let activeTransport: typeof transport = transport;
+    if (opts.record !== undefined) {
+      const sink = emitter as RecordSink;
+      transport.on('data', (bytes: number[]) => sink.onRawReceive(bytes));
+      activeTransport = new Proxy(transport, {
+        get(target, prop, receiver) {
+          if (prop === 'send') {
+            return (bytes: number[]): Promise<void> => {
+              sink.onRawSend(bytes);
+              return target.send(bytes);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    }
+
+    const readout = new SiMainStation(activeTransport, {
+      measureSiacBattery: opts.measureSiacBattery,
+    });
+    station = readout;
+    wireReadout(readout, transport, emitter, opts, shutdown);
+
+    // SIGINT / SIGTERM: close cleanly, exit 0.
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => {
+        shutdown.signal();
+      });
+    }
+
+    // Ensure piped stdout writes don't drop on
+    // SIGTERM. Best-effort; the type cast accounts for the internal _handle.
+    try {
+      (
+        process.stdout as unknown as { _handle?: { setBlocking?: (b: boolean) => void } }
+      )._handle?.setBlocking?.(true);
+    } catch {
+      // best-effort; ignore
+    }
+
+    await transport.open();
+    opened = true;
+    const baud = await readCardsAtBaud({
+      transport,
+      readCards: () => readout.readCards(),
+      path: opts.device,
+      baud: opts.baud,
+    });
+    if (opts.baud === 'auto') emitDiagnostic(`station answered at ${baud} baud`);
+    // Stay alive listening for cards until SIGINT or --once mode triggers exit
+    // via cardRead handler.
+  } catch (err) {
+    // A requested stop (a signal, --once) may have aborted this very start: not a
+    // failure. A lost device may have taken the code (3) too; its cause is still reported.
+    if (shutdown.code() !== 0) {
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        emitter.connection_changed({ state: 'error', error: message });
+      } catch {
+        // ignore secondary failure
+      }
+      emitDiagnostic(`fatal: ${err instanceof Error ? (err.stack ?? message) : message}`);
+    }
+    // Flushes the recording; with a shutdown already running, returns at once.
+    await shutdown(startupExitCode(err, opened));
+    await new Promise<never>(() => undefined); // the running shutdown ends the process
+  }
 };
 
 // Only execute main() when this module is the entrypoint. Imported for tests

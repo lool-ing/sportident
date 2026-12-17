@@ -69,7 +69,8 @@ export class RecordSink extends NdjsonEmitter {
     const userOut = opts.out ?? ((line: string) => process.stdout.write(line));
     const teedOut = (line: string): void => {
       userOut(line);
-      expectedStream.write(line);
+      // An event after close() (a late read error) must not throw.
+      if (!expectedStream.writableEnded) expectedStream.write(line);
     };
     const innerOpts: NdjsonEmitterOpts = {
       device_path: opts.device_path,
