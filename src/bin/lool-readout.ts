@@ -251,7 +251,9 @@ export const wireReadout = (
       });
       // The device went away while idle too. Our own shutdown closes the
       // station as well, but it has already taken its exit code (see makeShutdown).
-      if (state === 'closed') void shutdown(3);
+      // After the pending read has failed and reported (setImmediate follows its
+      // microtasks), so the recording ends with that error.
+      if (state === 'closed') setImmediate(() => void shutdown(3));
     }
   );
 
@@ -284,9 +286,9 @@ export const makeShutdown = (o: {
   closeStation: () => Promise<void>;
   closeRecord: () => Promise<void>;
   exit: (code: number) => void;
-}): ((code: number) => Promise<void>) => {
+}): ((code: number) => Promise<void>) & { started: () => boolean } => {
   let code: number | undefined;
-  return async (c: number): Promise<void> => {
+  const shutdown = async (c: number): Promise<void> => {
     if (code !== undefined) return;
     code = c;
     try {
@@ -301,6 +303,7 @@ export const makeShutdown = (o: {
     }
     o.exit(code);
   };
+  return Object.assign(shutdown, { started: () => code !== undefined });
 };
 
 const main = async (): Promise<void> => {
@@ -334,78 +337,89 @@ const main = async (): Promise<void> => {
 
   emitter.connection_changed({ state: 'opening' });
 
-  const transport = new SerialTransport({ path: opts.device, baudRate: initialBaud(opts.baud) });
-
-  // When recording, intercept BOTH transport pathways via a thin Proxy so the
-  // sink sees every wire chunk in both directions. The proxy wraps `send`
-  // (records the chunk first, then delegates) and leaves the rest of the
-  // ISerialTransport surface intact via Reflect.get fallthrough.
-  let activeTransport: typeof transport = transport;
-  if (opts.record !== undefined) {
-    const sink = emitter as RecordSink;
-    transport.on('data', (bytes: number[]) => sink.onRawReceive(bytes));
-    activeTransport = new Proxy(transport, {
-      get(target, prop, receiver) {
-        if (prop === 'send') {
-          return (bytes: number[]): Promise<void> => {
-            sink.onRawSend(bytes);
-            return target.send(bytes);
-          };
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-  }
-
-  const station = new SiMainStation(activeTransport, {
-    measureSiacBattery: opts.measureSiacBattery,
-  });
-
+  let station: SiMainStation | undefined;
   const closeRecord = async (): Promise<void> => {
     if (opts.record !== undefined) await (emitter as RecordSink).close();
   };
   const shutdown = makeShutdown({
-    closeStation: () => station.close(),
+    closeStation: async () => void (await station?.close()),
     closeRecord,
     exit: (code) => process.exit(code),
   });
 
-  wireReadout(station, transport, emitter, opts, shutdown);
+  try {
+    const transport = new SerialTransport({ path: opts.device, baudRate: initialBaud(opts.baud) });
 
-  // SIGINT / SIGTERM: close cleanly, exit 0.
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, () => {
-      void shutdown(0);
+    // When recording, intercept BOTH transport pathways via a thin Proxy so the
+    // sink sees every wire chunk in both directions. The proxy wraps `send`
+    // (records the chunk first, then delegates) and leaves the rest of the
+    // ISerialTransport surface intact via Reflect.get fallthrough.
+    let activeTransport: typeof transport = transport;
+    if (opts.record !== undefined) {
+      const sink = emitter as RecordSink;
+      transport.on('data', (bytes: number[]) => sink.onRawReceive(bytes));
+      activeTransport = new Proxy(transport, {
+        get(target, prop, receiver) {
+          if (prop === 'send') {
+            return (bytes: number[]): Promise<void> => {
+              sink.onRawSend(bytes);
+              return target.send(bytes);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    }
+
+    const readout = new SiMainStation(activeTransport, {
+      measureSiacBattery: opts.measureSiacBattery,
     });
-  }
+    station = readout;
+    wireReadout(readout, transport, emitter, opts, shutdown);
 
-  // Ensure piped stdout writes don't drop on
-  // SIGTERM. Best-effort; the type cast accounts for the internal _handle.
-  try {
-    (
-      process.stdout as unknown as { _handle?: { setBlocking?: (b: boolean) => void } }
-    )._handle?.setBlocking?.(true);
-  } catch {
-    // best-effort; ignore
-  }
+    // SIGINT / SIGTERM: close cleanly, exit 0.
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => {
+        void shutdown(0);
+      });
+    }
 
-  let baud: Awaited<ReturnType<typeof readCardsAtBaud>>;
-  try {
+    // Ensure piped stdout writes don't drop on
+    // SIGTERM. Best-effort; the type cast accounts for the internal _handle.
+    try {
+      (
+        process.stdout as unknown as { _handle?: { setBlocking?: (b: boolean) => void } }
+      )._handle?.setBlocking?.(true);
+    } catch {
+      // best-effort; ignore
+    }
+
     await transport.open();
-    baud = await readCardsAtBaud({
+    const baud = await readCardsAtBaud({
       transport,
-      readCards: () => station.readCards(),
+      readCards: () => readout.readCards(),
       path: opts.device,
       baud: opts.baud,
     });
+    if (opts.baud === 'auto') emitDiagnostic(`station answered at ${baud} baud`);
+    // Stay alive listening for cards until SIGINT or --once mode triggers exit
+    // via cardRead handler.
   } catch (err) {
-    // The fatal handler exits at once: flush the recording first.
-    await closeRecord().catch(() => undefined);
-    throw err;
+    // A signal or an unplug may have taken the exit code already (and aborted
+    // this very start); then it is not a startup failure.
+    if (!shutdown.started()) {
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        emitter.connection_changed({ state: 'error', error: message });
+      } catch {
+        // ignore secondary failure
+      }
+      emitDiagnostic(`fatal: ${err instanceof Error ? (err.stack ?? message) : message}`);
+    }
+    // Flushes the recording; with a shutdown already running, returns at once.
+    await shutdown(1);
+    await new Promise<never>(() => undefined); // the running shutdown ends the process
   }
-  if (opts.baud === 'auto') emitDiagnostic(`station answered at ${baud} baud`);
-  // Stay alive listening for cards until SIGINT or --once mode triggers exit
-  // via cardRead handler.
 };
 
 // Only execute main() when this module is the entrypoint. Imported for tests

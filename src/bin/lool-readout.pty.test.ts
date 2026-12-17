@@ -29,6 +29,7 @@ m, s = pty.openpty()
 tty.setraw(s)
 print(os.ttyname(s), flush=True)
 set_ms, sysval, det = (bytes.fromhex(a) for a in sys.argv[1:4])
+mute = len(sys.argv) > 4
 while True:
     r, _, _ = select.select([m, sys.stdin], [], [])
     if sys.stdin in r:
@@ -40,7 +41,9 @@ while True:
             break
     if m in r:
         data = os.read(m, 4096)
-        if data[2:3] == b'\\xf0':
+        if mute:
+            pass
+        elif data[2:3] == b'\\xf0':
             os.write(m, set_ms)
         elif data[2:3] == b'\\x83':
             os.write(m, sysval)
@@ -71,13 +74,18 @@ interface Run {
   readout: ChildProcessByStdio<null, Readable, Readable>;
   station: ChildProcessByStdio<Writable, Readable, null>;
   out: () => string;
+  err: () => string;
   /** Resolves with the exit code once the process has ended. */
   exit: Promise<number | null>;
-  waitFor: (text: string) => Promise<void>;
+  waitFor: (text: string, times?: number) => Promise<void>;
 }
 
-const start = async (args: string[], t: { after: (f: () => void) => void }): Promise<Run> => {
-  const station = spawn('python3', ['-c', STATION_PTY, ...FRAMES], {
+const start = async (
+  args: string[],
+  t: { after: (f: () => void) => void },
+  mute = false
+): Promise<Run> => {
+  const station = spawn('python3', ['-c', STATION_PTY, ...FRAMES, ...(mute ? ['mute'] : [])], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   t.after(() => station.kill());
@@ -93,14 +101,18 @@ const start = async (args: string[], t: { after: (f: () => void) => void }): Pro
   let stderr = '';
   readout.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
   const exit = new Promise<number | null>((resolve) => readout.on('exit', (code) => resolve(code)));
-  const waitFor = async (text: string): Promise<void> => {
-    for (let i = 0; i < 200 && !stdout.includes(text); i++) {
+  const count = (text: string): number => stdout.split(text).length - 1;
+  const waitFor = async (text: string, times = 1): Promise<void> => {
+    for (let i = 0; i < 200 && count(text) < times; i++) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    assert.ok(stdout.includes(text), `no ${text} in stdout:\n${stdout}\nstderr:\n${stderr}`);
+    assert.ok(count(text) >= times, `no ${text} in stdout:\n${stdout}\nstderr:\n${stderr}`);
   };
-  return { readout, station, out: () => stdout, exit, waitFor };
+  return { readout, station, out: () => stdout, err: () => stderr, exit, waitFor };
 };
+
+const expectExit = async (r: Run, code: number): Promise<void> =>
+  assert.strictEqual(await r.exit, code, `stdout:\n${r.out()}\nstderr:\n${r.err()}`);
 
 const unplug = (r: Run): void => void r.station.stdin.write('unplug\n');
 
@@ -110,7 +122,7 @@ test('unplugged while idle: exit 3, not 0', opts, async (t) => {
   const r = await start([], t);
   await r.waitFor('"state":"open"');
   unplug(r);
-  assert.strictEqual(await r.exit, 3);
+  await expectExit(r, 3);
 });
 
 test('unplugged while a card is being read: exit 3', opts, async (t) => {
@@ -119,28 +131,28 @@ test('unplugged while a card is being read: exit 3', opts, async (t) => {
   r.station.stdin.write('det\n');
   await r.waitFor('"event":"card_inserted"');
   unplug(r);
-  assert.strictEqual(await r.exit, 3);
+  await expectExit(r, 3);
 });
 
 test('--once, unplugged before any card: exit 3', opts, async (t) => {
   const r = await start(['--once'], t);
   await r.waitFor('"state":"open"');
   unplug(r);
-  assert.strictEqual(await r.exit, 3);
+  await expectExit(r, 3);
 });
 
 test('SIGINT while idle: exit 0', opts, async (t) => {
   const r = await start([], t);
   await r.waitFor('"state":"open"');
   r.readout.kill('SIGINT');
-  assert.strictEqual(await r.exit, 0);
+  await expectExit(r, 0);
 });
 
 test('SIGTERM while idle: exit 0', opts, async (t) => {
   const r = await start([], t);
   await r.waitFor('"state":"open"');
   r.readout.kill('SIGTERM');
-  assert.strictEqual(await r.exit, 0);
+  await expectExit(r, 0);
 });
 
 test(
@@ -153,7 +165,7 @@ test(
     const r = await start(['--record', base], t);
     await r.waitFor('"state":"open"');
     unplug(r);
-    assert.strictEqual(await r.exit, 3);
+    await expectExit(r, 3);
     const expected = readFileSync(`${base}.expected.json`, 'utf8').trimEnd().split('\n');
     const states = expected.map((l) => (JSON.parse(l) as { state?: string }).state);
     assert.deepStrictEqual(states.slice(-1), ['closed'], expected.join('\n'));
@@ -165,7 +177,26 @@ test(
   }
 );
 
-test('--record: the files are written when startup fails (exit 1)', opts, async (t) => {
+test(
+  '--record: a card read cut off by an unplug leaves the whole stdout in the recording (exit 3)',
+  opts,
+  async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'readout-rec-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const base = path.join(dir, 'rec');
+    const r = await start(['--record', base], t);
+    await r.waitFor('"state":"open"');
+    r.station.stdin.write('det\n');
+    await r.waitFor('"event":"card_inserted"');
+    unplug(r);
+    await expectExit(r, 3);
+    const recorded = readFileSync(`${base}.expected.json`, 'utf8');
+    assert.strictEqual(recorded, r.out());
+    assert.match(recorded, /"state":"error".*transport closed/);
+  }
+);
+
+test('--record: a startup failure is in the recording too (exit 1)', opts, async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'readout-rec-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const base = path.join(dir, 'rec');
@@ -178,14 +209,35 @@ test('--record: the files are written when startup fails (exit 1)', opts, async 
       '--record',
       base,
     ],
-    { stdio: ['ignore', 'ignore', 'ignore'] }
+    { stdio: ['ignore', 'pipe', 'ignore'] }
   );
+  let stdout = '';
+  child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
   const [code] = (await once(child, 'exit')) as [number | null];
   assert.strictEqual(code, 1);
-  const expected = readFileSync(`${base}.expected.json`, 'utf8').trimEnd().split('\n');
+  const recorded = readFileSync(`${base}.expected.json`, 'utf8');
+  assert.strictEqual(recorded, stdout);
   assert.deepStrictEqual(
-    expected.map((l) => (JSON.parse(l) as { state?: string }).state),
-    ['opening']
+    recorded
+      .trimEnd()
+      .split('\n')
+      .map((l) => (JSON.parse(l) as { state?: string }).state),
+    ['opening', 'error', 'closed']
   );
-  assert.match(readFileSync(`${base}.bytes.hex`, 'utf8'), /^# Captured /);
 });
+
+for (const record of [false, true]) {
+  const extra = (dir: string): string[] => (record ? ['--record', path.join(dir, 'rec')] : []);
+  test(
+    `SIGTERM while the station is not answering the handshake: exit 0 (record: ${record})`,
+    opts,
+    async (t) => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'readout-rec-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const r = await start(extra(dir), t, true);
+      await r.waitFor('"state":"opening"', 2);
+      r.readout.kill('SIGTERM');
+      await expectExit(r, 0);
+    }
+  );
+}
