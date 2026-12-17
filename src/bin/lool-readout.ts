@@ -284,6 +284,8 @@ export const makeShutdown = (o: {
   closeStation: () => Promise<void>;
   closeRecord: () => Promise<void>;
   exit: (code: number) => void;
+  /** Longest wait for closeStation: closing a dead adapter may never return. */
+  closeTimeoutMs?: number;
 }): ((code: number) => Promise<void>) & {
   code: () => number | undefined;
   force: () => void;
@@ -297,7 +299,10 @@ export const makeShutdown = (o: {
     // that the close cut off is reported (and recorded) first.
     await new Promise((resolve) => setImmediate(resolve));
     try {
-      await o.closeStation();
+      await Promise.race([
+        o.closeStation(),
+        new Promise<void>((resolve) => setTimeout(resolve, o.closeTimeoutMs ?? 2000)),
+      ]);
     } catch {
       // best-effort
     }

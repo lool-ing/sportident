@@ -139,7 +139,10 @@ test('startup exit code: an EIO from open() is a bad device (1); after open it i
   const openError = new Error('Error Input/output error Cannot open /dev/ttyS3');
   assert.strictEqual(startupExitCode(openError, false), 1);
   assert.strictEqual(startupExitCode(new DeviceClosedError('gone'), false), 1);
-  assert.strictEqual(startupExitCode(openError, true), 3);
+  assert.strictEqual(
+    startupExitCode(Object.assign(new Error('write failed'), { code: 'EIO' }), true),
+    3
+  );
   assert.strictEqual(startupExitCode(new DeviceClosedError('gone'), true), 3);
   assert.strictEqual(startupExitCode(new Error('No answer from the station'), true), 1);
 });
@@ -205,4 +208,18 @@ test('the first signal during a failure shutdown waits for it; only the second f
   await new Promise((r) => setTimeout(r, 20));
   hung.signal();
   assert.deepStrictEqual(exits, [1, 0]);
+});
+
+test('a close that hangs does not keep the process: the recording is flushed and the code taken', async () => {
+  const exits: number[] = [];
+  const closed: string[] = [];
+  const shutdown = makeShutdown({
+    closeStation: () => new Promise<void>(() => undefined), // port.close() on a dead adapter
+    closeRecord: async () => void closed.push('record'),
+    exit: (code) => void exits.push(code),
+    closeTimeoutMs: 30,
+  });
+  await shutdown(3);
+  assert.deepStrictEqual(closed, ['record']);
+  assert.deepStrictEqual(exits, [3]);
 });

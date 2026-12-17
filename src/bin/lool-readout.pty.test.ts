@@ -111,8 +111,13 @@ const start = async (
   return { readout, station, out: () => stdout, err: () => stderr, exit, waitFor };
 };
 
-const expectExit = async (r: Run, code: number): Promise<void> =>
-  assert.strictEqual(await r.exit, code, `stdout:\n${r.out()}\nstderr:\n${r.err()}`);
+const expectExit = async (r: Run, code: number): Promise<void> => {
+  const got = await Promise.race([
+    r.exit,
+    new Promise<string>((resolve) => setTimeout(() => resolve('no exit within 10 s'), 10_000)),
+  ]);
+  assert.strictEqual(got, code, `stdout:\n${r.out()}\nstderr:\n${r.err()}`);
+};
 
 const unplug = (r: Run): void => void r.station.stdin.write('unplug\n');
 
