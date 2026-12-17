@@ -419,7 +419,8 @@ const main = async (): Promise<void> => {
     }
     // Flushes the recording; with a shutdown already running, returns at once.
     // The write to an unplugged adapter can fail (EIO) before its close is seen.
-    const lost = err instanceof DeviceClosedError || (err as NodeJS.ErrnoException).code === 'EIO';
+    const lost =
+      err instanceof DeviceClosedError || /\bEIO\b|input\/output error/i.test(String(err));
     await shutdown(lost ? 3 : 1);
     await new Promise<never>(() => undefined); // the running shutdown ends the process
   }
