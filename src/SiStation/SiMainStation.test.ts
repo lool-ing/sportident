@@ -1141,6 +1141,56 @@ describe('SiMainStation: readCards without reprogram writes nothing', () => {
     assert.strictEqual(configWrites(fake).length, 0);
   });
 
+  test('options are read when readCards is called, not when its turn comes', async () => {
+    const config = makeStationConfigBlob();
+    config[STATION_CONFIG_OFFSETS.MODE] = StationMode.Finish;
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, config);
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const opts = { reprogram: false };
+    const first = station.readCards(opts).then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    opts.reprogram = true; // reused by the caller before the first call has run
+    assert.ok((await first) instanceof StationNeedsChangeError);
+    assert.strictEqual(configWrites(fake).length, 0);
+    await station.close();
+  });
+
+  test('a short configuration answer is rejected before anything is written', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, makeStationConfigBlob().slice(0, 7));
+    const station = new SiMainStation(fake);
+    await fake.open();
+    await assert.rejects(station.readCards({ reprogram: true }), /not 128/);
+    assert.strictEqual(configWrites(fake).length, 0);
+    await station.close();
+  });
+
+  test('a refused station gets no card handling; a later reprogram turns it on', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake);
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const inserted: number[] = [];
+    station.on('cardInserted', (c: BaseSiCard) => inserted.push(c.cardNumber));
+    station.on('error', () => undefined);
+    await assert.rejects(station.readCards(), StationNeedsChangeError);
+    const sentBefore = fake.recordedSends.length;
+    fake.inject(buildSi5DetFrame(12345));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(inserted, []);
+    assert.strictEqual(fake.recordedSends.length, sentBefore, 'nothing sent to a refused station');
+
+    await station.readCards({ reprogram: true });
+    fake.inject(buildSi5DetFrame(12345));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(inserted, [12345]);
+    await station.close();
+  });
+
   test('parseStationSettings: the code spans byte 0x72 and the top bits of 0x73', () => {
     const cfg = makeReadoutConfigBlob();
     cfg[STATION_CONFIG_OFFSETS.CODE_LOW] = 0x1f;
