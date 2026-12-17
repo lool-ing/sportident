@@ -20,9 +20,13 @@ export { SiMainStation } from './SiStation/SiMainStation.ts';
 export type {
   ConnectionState,
   ISiMainStation,
+  ReadCardsOptions,
+  ReadoutSetup,
   SiMainStationEvents,
   UnsupportedCard,
 } from './SiStation/ISiMainStation.ts';
+export { StationNeedsChangeError } from './SiStation/stationSettings.ts';
+export type { ReadoutSettingName, StationSettings } from './SiStation/stationSettings.ts';
 
 // --- Protocol primitives ----------------------------------------------------
 export {

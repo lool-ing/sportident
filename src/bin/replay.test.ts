@@ -180,7 +180,7 @@ const captureFixture = async (basename: string): Promise<void> => {
   sink.connection_changed({ state: 'opening' });
 
   await fake.open();
-  await station.readCards();
+  await station.readCards({ reprogram: true });
 
   // Real-wire GET_SI5 response: [addr_hi, addr_lo, ...128 data].
   fake.addRule(
@@ -211,7 +211,7 @@ const captureMeasuredSiac = async (basename: string): Promise<void> => {
 
   sink.connection_changed({ state: 'opening' });
   await fake.open();
-  await station.readCards();
+  await station.readCards({ reprogram: true });
 
   const image = [...(siacFixture.storageData as number[]), ...new Array<number>(1024).fill(0xee)];
   fake.addRule(

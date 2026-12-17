@@ -31,6 +31,7 @@ import { SiCard9 } from '../SiCard/types/SiCard9.ts';
 import { SiCard10 } from '../SiCard/types/SiCard10.ts';
 import { SIAC } from '../SiCard/types/SIAC.ts';
 import { SiMainStation } from './SiMainStation.ts';
+import { parseStationSettings, StationNeedsChangeError } from './stationSettings.ts';
 import {
   FLAG_BITS_73,
   FLAG_BITS_74,
@@ -283,7 +284,7 @@ describe('SiMainStation handshake + dispatch', () => {
     const states: string[] = [];
     station.on('connectionChanged', (s: string) => states.push(s));
 
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // Handshake sent SET_MS, GET_SYS_VAL, and at least one SET_SYS_VAL.
     const sentCommands = fake.recordedSends
@@ -359,7 +360,7 @@ describe('SiMainStation handshake + dispatch', () => {
       setUpHandshakeRules(fake, preConfig);
       const station = new SiMainStation(fake);
       await fake.open();
-      await station.readCards();
+      await station.readCards({ reprogram: true });
       const postConfig = applyConfigWrites(preConfig, fake.recordedSends);
       assert.strictEqual(postConfig[STATION_CONFIG_OFFSETS.CODE_LOW], codeLow);
       assert.strictEqual(
@@ -376,7 +377,7 @@ describe('SiMainStation handshake + dispatch', () => {
 
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // After the handshake, send one additional command (GET_SI5) to ensure the
     // post-handshake send path also prepends WAKEUP — explicitly
@@ -404,7 +405,7 @@ describe('SiMainStation handshake + dispatch', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // Wire the GET_SI5 reply to return the SI5 fixture as a single 128-byte page.
     fake.addRule(
@@ -442,7 +443,7 @@ describe('SiMainStation handshake + dispatch', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // SI9: pages 0 then 1 (no page-4 split because SI9's punches live at offset 0x38
     // within page 0 layout). The decoder reads page 0 and page 1.
@@ -485,7 +486,7 @@ describe('SiMainStation handshake + dispatch', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     const bytesPerPage = 128;
     fake.addRule(
@@ -523,7 +524,7 @@ describe('SiMainStation handshake + dispatch', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // SIAC fixture cardNumber: 8500608 (in 8M-9M SIAC range).
     const siacFixture = (await import('../../tests/fixtures/upstream/siac-typical.ts')).fixture;
@@ -561,7 +562,7 @@ describe('SiMainStation handshake + dispatch', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     const removed: number[] = [];
     station.on('cardRemoved', (n: number) => removed.push(n));
@@ -621,7 +622,7 @@ describe('SiMainStation handshake + dispatch', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // Wire GET_SI5 to return the fixture as a single 128-byte page.
     fake.addRule(
@@ -784,7 +785,7 @@ const runPulledCard = async (
   setUpHandshakeRules(fake);
   const station = new SiMainStation(fake);
   await fake.open();
-  await station.readCards();
+  await station.readCards({ reprogram: true });
   setUpPulledCard(fake, nak);
   const read: SiCard9[] = [];
   const errors: Error[] = [];
@@ -844,7 +845,7 @@ describe('SiMainStation: confirmReads', () => {
     setUpHandshakeRules(fake);
     const station = new SiMainStation(fake, opts);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
     fake.addRule(isGet, () => renderGetSi5Response(si5Fixture.storageData as number[]));
     const confirms: (() => Promise<void>)[] = [];
     station.on('cardRead', (_c: BaseSiCard, confirm: () => Promise<void>) =>
@@ -940,7 +941,7 @@ describe('SiMainStation: confirmReads', () => {
     const { fake, station, confirms, sends } = await setUp({ confirmReads: true });
     fake.inject(buildSi5DetFrame(card));
     await wait();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
     fake.inject(buildSi5DetFrame(card));
     await wait();
     assert.strictEqual(confirms.length, 2, 'read again in the new session');
@@ -994,5 +995,160 @@ describe('SiMainStation: confirmReads', () => {
     assert.strictEqual(sends().filter(isGet).length, 2);
     assert.strictEqual(sends().filter(isAck).length, 1);
     await station.close();
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Connecting without changing the station (lool-ing/sportident#25)
+// ----------------------------------------------------------------------------
+
+/** A station already set for readout: nothing for readCards to change. */
+const makeReadoutConfigBlob = (): number[] => {
+  const cfg = makeStationConfigBlob();
+  cfg[STATION_CONFIG_OFFSETS.MODE] = StationMode.Readout;
+  cfg[STATION_CONFIG_OFFSETS.FLAG_BYTE_73] = FLAG_BITS_73.BEEPS | FLAG_BITS_73.FLASHES;
+  cfg[STATION_CONFIG_OFFSETS.FLAG_BYTE_74] =
+    FLAG_BITS_74.EXT_PROTO | FLAG_BITS_74.HANDSHAKE | PRESERVE_BIT_74;
+  return cfg;
+};
+
+const configWrites = (fake: FakeSerialTransport): number[][] =>
+  fake.recordedSends.filter((c) => c[1] === proto.STX && c[2] === proto.cmd.SET_SYS_VAL);
+
+describe('SiMainStation: readCards without reprogram writes nothing', () => {
+  test('a station already set for readout gets no write, and its settings are reported', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, makeReadoutConfigBlob());
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const states: string[] = [];
+    station.on('connectionChanged', (s: string) => states.push(s));
+
+    const setup = await station.readCards();
+
+    assert.strictEqual(configWrites(fake).length, 0);
+    assert.deepStrictEqual(states, ['opening', 'open']);
+    assert.strictEqual(setup.written, false);
+    assert.deepStrictEqual(setup.changes, []);
+    assert.strictEqual(setup.settings.serial, 593656);
+    assert.strictEqual(setup.settings.mode, StationMode.Readout);
+    await station.close();
+  });
+
+  test('a station in finish mode gets no write; the error tells its mode and serial', async () => {
+    const config = makeStationConfigBlob();
+    config[STATION_CONFIG_OFFSETS.MODE] = StationMode.Finish;
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, config);
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const states: string[] = [];
+    station.on('connectionChanged', (s: string) => states.push(s));
+
+    const err = await station.readCards().then(
+      () => undefined,
+      (e: unknown) => e
+    );
+
+    assert.ok(err instanceof StationNeedsChangeError, String(err));
+    assert.strictEqual(err.settings.mode, StationMode.Finish);
+    assert.strictEqual(err.settings.serial, 593656);
+    assert.deepStrictEqual(err.changes, ['mode', 'beeps', 'flashes', 'handshake']);
+    assert.match(err.message, /593656.*mode 0x04.*reprogram/s);
+    assert.strictEqual(configWrites(fake).length, 0);
+    assert.deepStrictEqual(states, ['opening', 'error']);
+    await station.close();
+  });
+
+  test('one differing setting (autosend on) is refused as well, naming only it', async () => {
+    const config = makeReadoutConfigBlob();
+    config[STATION_CONFIG_OFFSETS.FLAG_BYTE_74]! |= FLAG_BITS_74.AUTO_SEND;
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, config);
+    const station = new SiMainStation(fake);
+    await fake.open();
+
+    await assert.rejects(
+      station.readCards(),
+      (e: unknown) =>
+        e instanceof StationNeedsChangeError &&
+        e.changes.join() === 'autosend' &&
+        e.settings.autosend
+    );
+    assert.strictEqual(configWrites(fake).length, 0);
+    await station.close();
+  });
+
+  test('with reprogram the write happens, and the result says what changed', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake);
+    const station = new SiMainStation(fake);
+    await fake.open();
+
+    const setup = await station.readCards({ reprogram: true });
+
+    assert.ok(configWrites(fake).length > 0);
+    assert.strictEqual(setup.written, true);
+    assert.deepStrictEqual(setup.changes, ['mode', 'beeps', 'flashes', 'handshake']);
+    assert.strictEqual(setup.settings.mode, StationMode.Workstation); // as read, before the write
+    await station.close();
+  });
+
+  test('reprogram on a station already set for readout writes nothing', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, makeReadoutConfigBlob());
+    const station = new SiMainStation(fake);
+    await fake.open();
+
+    const setup = await station.readCards({ reprogram: true });
+
+    assert.strictEqual(configWrites(fake).length, 0);
+    assert.strictEqual(setup.written, false);
+    await station.close();
+  });
+
+  test('a write the station refuses (NAK) rejects readCards and ends in the error state', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake);
+    // The first matching rule wins: put the refusal in front of the echo rule.
+    const rules = (fake as unknown as { rules: { matcher: SendMatcher; handler: SendHandler }[] })
+      .rules;
+    rules.unshift({
+      matcher: (c) => c[1] === proto.STX && c[2] === proto.cmd.SET_SYS_VAL,
+      handler: () => [proto.NAK],
+    });
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const states: string[] = [];
+    station.on('connectionChanged', (s: string) => states.push(s));
+
+    await assert.rejects(station.readCards({ reprogram: true }));
+    assert.deepStrictEqual(states, ['opening', 'error']);
+    await station.close();
+  });
+
+  test('the reader unplugged before the config answer: rejects, nothing written', async () => {
+    const fake = new FakeSerialTransport();
+    fake.addRule(
+      (c) => c[1] === proto.STX && c[2] === proto.cmd.SET_MS,
+      () => renderFrame(proto.cmd.SET_MS, [0x00, 0x0a, proto.P_MS_DIRECT])
+    );
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const done = station.readCards({ reprogram: true });
+    setTimeout(() => fake.injectClose(), 20);
+    await assert.rejects(done, DeviceClosedError);
+    assert.strictEqual(configWrites(fake).length, 0);
+  });
+
+  test('parseStationSettings: the code spans byte 0x72 and the top bits of 0x73', () => {
+    const cfg = makeReadoutConfigBlob();
+    cfg[STATION_CONFIG_OFFSETS.CODE_LOW] = 0x1f;
+    cfg[STATION_CONFIG_OFFSETS.FLAG_BYTE_73]! |= 0b01 << 6;
+    const s = parseStationSettings(cfg);
+    assert.strictEqual(s.code, 0x11f);
+    assert.strictEqual(s.serial, 593656);
+    assert.strictEqual(s.beeps && s.flashes && s.extendedProtocol && s.handshake, true);
+    assert.strictEqual(s.autosend, false);
   });
 });

@@ -358,7 +358,7 @@ describe('SiMainStation: the same card detected again during its read', () => {
     fake.inject(DET_A);
     await new Promise((r) => setTimeout(r, 50));
     // The fake NAKs the handshake: only that a new session started matters.
-    await assert.rejects(station.readCards());
+    await assert.rejects(station.readCards({ reprogram: true }));
     fake.inject(DET_A);
     await new Promise((r) => setTimeout(r, 50));
     await station.close();

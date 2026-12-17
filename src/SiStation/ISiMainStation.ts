@@ -8,6 +8,7 @@
 import type { BaseSiCard } from '../SiCard/BaseSiCard.ts';
 import type { FrameError } from '../siProtocol.ts';
 import type { ISiStation } from './ISiStation.ts';
+import type { ReadoutSettingName, StationSettings } from './stationSettings.ts';
 
 export type ConnectionState = 'opening' | 'open' | 'closed' | 'error';
 
@@ -33,7 +34,23 @@ export type SiMainStationEvents = {
   error: (err: Error) => void;
 };
 
+export interface ReadCardsOptions {
+  /** Let readCards change the station's settings to what readout needs. Off by
+   * default: a station that cannot read out as it is makes readCards reject
+   * with StationNeedsChangeError and nothing is written. */
+  reprogram?: boolean;
+}
+
+/** What readCards found and did. `changes` is what readout needed changed. */
+export interface ReadoutSetup {
+  /** The station's settings as read, before any change. */
+  settings: StationSettings;
+  changes: ReadoutSettingName[];
+  /** Whether settings were written (only with `reprogram`, and only if `changes` is not empty). */
+  written: boolean;
+}
+
 export interface ISiMainStation extends ISiStation {
-  readCards(): Promise<void>;
+  readCards(opts?: ReadCardsOptions): Promise<ReadoutSetup>;
   close(): Promise<void>;
 }

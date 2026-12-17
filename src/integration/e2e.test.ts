@@ -167,7 +167,7 @@ describe('e2e: fixture-replay through SiMainStation -> NDJSON', () => {
     station.on('frameError', (err: FrameError) => emitter.frame_error(err));
 
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // Wire the GET_SI5 reply to return the upstream SI5 fixture's 128-byte
     // storage page wrapped in the real-wire [addr_hi, addr_lo, ...128 data]
