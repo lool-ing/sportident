@@ -54,7 +54,9 @@ changes, written }`: `settings` is what the station was set to (`serial`,
   handshake on, autosend off): connects, no write, `written: false`.
 - Anything else, such as a station set to finish or control: rejects with
   `StationNeedsChangeError` (`settings`, `changes`), nothing written. A
-  caller can show the mode and serial number and ask before trying again.
+  caller can show the mode and serial number and ask before trying again,
+  or `close()` the station: the instance still handles card detections
+  it receives, as it does before `readCards()` is called.
 - `readCards({ reprogram: true })`: writes only the bytes that differ, and
   only those settings (the other bits of bytes 0x73 and 0x74, the serial
   number and the station code are left alone). The station then stays
