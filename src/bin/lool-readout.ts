@@ -284,7 +284,7 @@ export const makeShutdown = (o: {
   closeStation: () => Promise<void>;
   closeRecord: () => Promise<void>;
   exit: (code: number) => void;
-}): ((code: number) => Promise<void>) & { code: () => number | undefined } => {
+}): ((code: number) => Promise<void>) & { code: () => number | undefined; force: () => void } => {
   let code: number | undefined;
   const shutdown = async (c: number): Promise<void> => {
     if (code !== undefined) return;
@@ -304,8 +304,24 @@ export const makeShutdown = (o: {
     }
     o.exit(code);
   };
-  return Object.assign(shutdown, { code: () => code });
+  // A second Ctrl-C / SIGTERM: leave now, whatever is still closing.
+  const force = (): void => {
+    if (code !== undefined) o.exit(code);
+  };
+  return Object.assign(shutdown, { code: () => code, force });
 };
+
+/**
+ * Exit code for a failure while starting. Once the port is open, a close or an
+ * I/O error (a write to an unplugged adapter fails with EIO, or with the
+ * binding's "Input/output error ... drain" before the close is seen) is a lost
+ * device (3). Before it, open() itself fails with "Input/output error" for a
+ * device node with no hardware behind it: a bad --device (1).
+ */
+export const startupExitCode = (err: unknown, opened: boolean): number =>
+  opened && (err instanceof DeviceClosedError || /\bEIO\b|input\/output error/i.test(String(err)))
+    ? 3
+    : 1;
 
 const main = async (): Promise<void> => {
   const opts = parseArgs(process.argv.slice(2));
@@ -339,6 +355,7 @@ const main = async (): Promise<void> => {
   emitter.connection_changed({ state: 'opening' });
 
   let station: SiMainStation | undefined;
+  let opened = false;
   const closeRecord = async (): Promise<void> => {
     if (opts.record !== undefined) await (emitter as RecordSink).close();
   };
@@ -381,7 +398,8 @@ const main = async (): Promise<void> => {
     // SIGINT / SIGTERM: close cleanly, exit 0.
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       process.on(signal, () => {
-        void shutdown(0);
+        if (shutdown.code() !== undefined) shutdown.force();
+        else void shutdown(0);
       });
     }
 
@@ -396,6 +414,7 @@ const main = async (): Promise<void> => {
     }
 
     await transport.open();
+    opened = true;
     const baud = await readCardsAtBaud({
       transport,
       readCards: () => readout.readCards(),
@@ -418,10 +437,7 @@ const main = async (): Promise<void> => {
       emitDiagnostic(`fatal: ${err instanceof Error ? (err.stack ?? message) : message}`);
     }
     // Flushes the recording; with a shutdown already running, returns at once.
-    // The write to an unplugged adapter can fail (EIO) before its close is seen.
-    const lost =
-      err instanceof DeviceClosedError || /\bEIO\b|input\/output error/i.test(String(err));
-    await shutdown(lost ? 3 : 1);
+    await shutdown(startupExitCode(err, opened));
     await new Promise<never>(() => undefined); // the running shutdown ends the process
   }
 };
