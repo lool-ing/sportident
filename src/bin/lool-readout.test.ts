@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
-import { makeShutdown, wireReadout } from './lool-readout.ts';
+import { makeShutdown, startupExitCode, wireReadout } from './lool-readout.ts';
 import { NdjsonEmitter } from '../output/ndjson.ts';
 import type { SiMainStation } from '../SiStation/SiMainStation.ts';
 import type { ISerialTransport } from '../transport/ISerialTransport.ts';
@@ -132,5 +132,36 @@ test('--once: a read card exits 0, even though closing the station emits closed'
   card.decodeFromStorage(si9.storageData);
   station.emit('cardRead', card);
   await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(exits, [0]);
+});
+
+test('startup exit code: an EIO from open() is a bad device (1); after open it is a lost device (3)', () => {
+  const openError = new Error('Error Input/output error Cannot open /dev/ttyS3');
+  assert.strictEqual(startupExitCode(openError, false), 1);
+  assert.strictEqual(startupExitCode(new DeviceClosedError('gone'), false), 1);
+  assert.strictEqual(startupExitCode(openError, true), 3);
+  assert.strictEqual(startupExitCode(new DeviceClosedError('gone'), true), 3);
+  assert.strictEqual(startupExitCode(new Error('No answer from the station'), true), 1);
+});
+
+test('a second signal exits at once with the first code when closing hangs', async () => {
+  const exits: number[] = [];
+  const onExit = (code: number): void => void exits.push(code);
+  const shutdown = makeShutdown({
+    closeStation: () => new Promise<void>(() => undefined), // port.close() never returns
+    closeRecord: async () => undefined,
+    exit: onExit,
+  });
+  void shutdown(0);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(exits, []);
+  shutdown.force();
+  assert.deepStrictEqual(exits, [0]);
+  const fresh = makeShutdown({
+    closeStation: async () => undefined,
+    closeRecord: async () => undefined,
+    exit: onExit,
+  });
+  fresh.force(); // no code taken yet: nothing to force
   assert.deepStrictEqual(exits, [0]);
 });
