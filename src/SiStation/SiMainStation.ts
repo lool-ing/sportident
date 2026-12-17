@@ -94,7 +94,7 @@ export class SiMainStation
   private multiplexer: SiTargetMultiplexer;
   private station: BaseSiStation;
   private isClosed = false;
-  /** readCards refused the station (StationNeedsChangeError): no card handling until a call succeeds. */
+  /** readCards refused the station (StationNeedsChangeError): no card handling until a later call succeeds. */
   private refused = false;
   /** The card whose read is in flight, if any. */
   private readingCard: BaseSiCard | undefined;
@@ -182,7 +182,6 @@ export class SiMainStation
   private async _readCards(reprogram: boolean): Promise<ReadoutSetup> {
     this.ackedCardNumber = undefined;
     this.unackedCard = undefined;
-    this.refused = false;
     this._emitState('opening');
     try {
       // Step 1: SET_MS(0x4D) — Master mode handshake.
@@ -208,10 +207,14 @@ export class SiMainStation
       const settings = parseStationSettings(oldConfig);
       const changes = readoutChanges(settings);
       if (changes.length > 0 && !reprogram) {
+        // A read already started for a card must not be ACKed either.
         this.refused = true;
+        this.unackedCard = undefined;
+        this._abortRead();
         throw new StationNeedsChangeError(settings, changes);
       }
       if (changes.length === 0) {
+        this.refused = false;
         this._emitState('open');
         return { settings, changes, written: false };
       }
@@ -237,6 +240,7 @@ export class SiMainStation
       // Step 4: writeDiff — one SET_SYS_VAL per contiguous dirty range.
       await this.station.writeDiff(oldConfig, newConfig);
 
+      this.refused = false;
       this._emitState('open');
       return { settings, changes, written: true };
     } catch (err) {
