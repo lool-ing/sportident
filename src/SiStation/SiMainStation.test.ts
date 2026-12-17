@@ -1191,6 +1191,57 @@ describe('SiMainStation: readCards without reprogram writes nothing', () => {
     await station.close();
   });
 
+  test('a failed retry keeps a refused station blocked', async () => {
+    const config = makeStationConfigBlob();
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake, config);
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const inserted: number[] = [];
+    station.on('cardInserted', (c: BaseSiCard) => inserted.push(c.cardNumber));
+    station.on('error', () => undefined);
+    await assert.rejects(station.readCards(), StationNeedsChangeError);
+    config.splice(7); // the retry gets a short answer
+    await assert.rejects(station.readCards({ reprogram: true }), /not 128/);
+    const sentBefore = fake.recordedSends.length;
+    fake.inject(buildSi5DetFrame(12345));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(inserted, []);
+    assert.strictEqual(fake.recordedSends.length, sentBefore);
+    await station.close();
+  });
+
+  test('a card read already started when the station is refused is not ACKed or reported', async () => {
+    const fake = new FakeSerialTransport();
+    setUpHandshakeRules(fake);
+    // The config answer and a card detection arrive together.
+    fake.addRule(
+      (c) => c[1] === proto.STX && c[2] === proto.cmd.GET_SYS_VAL,
+      () => [renderGetSysValResponse(0x00, makeStationConfigBlob()), buildSi5DetFrame(406402)]
+    );
+    // addRule appends, so move it before the plain GET_SYS_VAL rule.
+    const rules = (fake as unknown as { rules: unknown[] }).rules;
+    rules.unshift(rules.pop());
+    fake.addRule(
+      (c) => c[0] === proto.WAKEUP && c[2] === proto.cmd.GET_SI5,
+      () => renderGetSi5Response(si5Fixture.storageData as number[])
+    );
+    const station = new SiMainStation(fake);
+    await fake.open();
+    const read: number[] = [];
+    station.on('cardRead', (c: BaseSiCard) => read.push(c.cardNumber));
+    station.on('error', () => undefined);
+    await assert.rejects(station.readCards(), StationNeedsChangeError);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepStrictEqual(read, []);
+    assert.strictEqual(
+      fake.recordedSends.filter((c) => c[0] === proto.ACK).length,
+      0,
+      'no ACK to a refused station'
+    );
+    await station.close();
+  });
+
   test('parseStationSettings: the code spans byte 0x72 and the top bits of 0x73', () => {
     const cfg = makeReadoutConfigBlob();
     cfg[STATION_CONFIG_OFFSETS.CODE_LOW] = 0x1f;
