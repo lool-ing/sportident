@@ -94,6 +94,8 @@ export class SiMainStation
   private multiplexer: SiTargetMultiplexer;
   private station: BaseSiStation;
   private isClosed = false;
+  /** readCards refused the station (StationNeedsChangeError): no card handling until a call succeeds. */
+  private refused = false;
   /** The card whose read is in flight, if any. */
   private readingCard: BaseSiCard | undefined;
   /** The card read but not yet ACKed (with confirmReads: until confirm). A
@@ -172,12 +174,15 @@ export class SiMainStation
    * the middle of a clock or coupled operation on this station.
    */
   readCards(opts: ReadCardsOptions = {}): Promise<ReadoutSetup> {
-    return oneAtATime(this, () => this._readCards(opts.reprogram ?? false));
+    // Read now: the call may wait in the queue, and the caller may reuse opts.
+    const reprogram = opts.reprogram === true;
+    return oneAtATime(this, () => this._readCards(reprogram));
   }
 
   private async _readCards(reprogram: boolean): Promise<ReadoutSetup> {
     this.ackedCardNumber = undefined;
     this.unackedCard = undefined;
+    this.refused = false;
     this._emitState('opening');
     try {
       // Step 1: SET_MS(0x4D) — Master mode handshake.
@@ -194,9 +199,18 @@ export class SiMainStation
 
       // Reading is free; a station that would need a change keeps its settings
       // unless the caller asked for the change.
+      // A short answer would read as zeros and then be written over the station.
+      if (oldConfig.length < 128) {
+        throw new Error(
+          `the station's configuration answer was ${oldConfig.length} bytes, not 128`
+        );
+      }
       const settings = parseStationSettings(oldConfig);
       const changes = readoutChanges(settings);
-      if (changes.length > 0 && !reprogram) throw new StationNeedsChangeError(settings, changes);
+      if (changes.length > 0 && !reprogram) {
+        this.refused = true;
+        throw new StationNeedsChangeError(settings, changes);
+      }
       if (changes.length === 0) {
         this._emitState('open');
         return { settings, changes, written: false };
@@ -205,9 +219,6 @@ export class SiMainStation
       // Step 3: build the new config (mutate copy in place). Bit-aware writes —
       // see BaseSiStation.STATION_CONFIG_OFFSETS for the wire layout rationale.
       const newConfig = oldConfig.slice();
-      // Defensive: pad short blobs (some fakes return fewer bytes) so the
-      // offset-keyed writes don't index past the end.
-      while (newConfig.length < 128) newConfig.push(0x00);
 
       // MODE = Readout (0x05) → byte 0x71 (whole byte).
       newConfig[STATION_CONFIG_OFFSETS.MODE] = StationMode.Readout;
@@ -224,10 +235,7 @@ export class SiMainStation
         FLAG_BITS_74.HANDSHAKE;
 
       // Step 4: writeDiff — one SET_SYS_VAL per contiguous dirty range.
-      // Pad oldConfig to match.
-      const oldPadded = oldConfig.slice();
-      while (oldPadded.length < newConfig.length) oldPadded.push(0x00);
-      await this.station.writeDiff(oldPadded, newConfig);
+      await this.station.writeDiff(oldConfig, newConfig);
 
       this._emitState('open');
       return { settings, changes, written: true };
@@ -251,6 +259,8 @@ export class SiMainStation
 
   private _dispatchMessage(message: SiMessage): void {
     if (message.mode !== undefined) return;
+    // A station refused for readout is not read from or ACKed.
+    if (this.refused) return;
     // SI_REM: card removed.
     if (message.command === proto.cmd.SI_REM) {
       this.ackedCardNumber = undefined;
