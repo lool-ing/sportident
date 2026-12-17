@@ -43,7 +43,18 @@ import {
 import { SiTargetMultiplexer } from './SiTargetMultiplexer.ts';
 import { assertMode, oneAtATime } from './readBackup.ts';
 import { NakError, SendTimeoutError } from '../transport/errors.ts';
-import type { ConnectionState, ISiMainStation, SiMainStationEvents } from './ISiMainStation.ts';
+import type {
+  ConnectionState,
+  ISiMainStation,
+  ReadCardsOptions,
+  ReadoutSetup,
+  SiMainStationEvents,
+} from './ISiMainStation.ts';
+import {
+  parseStationSettings,
+  readoutChanges,
+  StationNeedsChangeError,
+} from './stationSettings.ts';
 
 // Side-effect imports: trigger registry population on BaseSiCard so
 // detectFromMessage can dispatch SI5_DET / SI8_DET frames.
@@ -149,6 +160,10 @@ export class SiMainStation
    * Step 4: writeDiff(old, new) — send SET_SYS_VAL for each contiguous dirty
    * range. The station echoes the first byte of each write.
    *
+   * Steps 3 and 4 only run with `{ reprogram: true }`. Without it, a station
+   * that already reads out as above gets no write, and one that does not
+   * rejects with StationNeedsChangeError (carrying its settings), unchanged.
+   *
    * After this resolves, the station spontaneously emits SI5_DET / SI8_DET /
    * SI_REM frames; subscribers to 'cardInserted' / 'cardRead' / 'cardRemoved'
    * see them via the multiplexer's 'message' event path.
@@ -156,11 +171,13 @@ export class SiMainStation
    * Runs through oneAtATime, so it never switches the reader to direct mode in
    * the middle of a clock or coupled operation on this station.
    */
-  readCards(): Promise<void> {
-    return oneAtATime(this, () => this._readCards());
+  readCards(opts: ReadCardsOptions = {}): Promise<ReadoutSetup> {
+    // Read now: the call may wait in the queue, and the caller may reuse opts.
+    const reprogram = opts.reprogram === true;
+    return oneAtATime(this, () => this._readCards(reprogram));
   }
 
-  private async _readCards(): Promise<void> {
+  private async _readCards(reprogram: boolean): Promise<ReadoutSetup> {
     this.ackedCardNumber = undefined;
     this.unackedCard = undefined;
     this._emitState('opening');
@@ -177,12 +194,27 @@ export class SiMainStation
       // Step 2: read 128-byte config blob.
       const oldConfig = await this.station.readInfo();
 
+      // Reading is free; a station that would need a change keeps its settings
+      // unless the caller asked for the change.
+      // A short answer would read as zeros and then be written over the station.
+      if (oldConfig.length < 128) {
+        throw new Error(
+          `the station's configuration answer was ${oldConfig.length} bytes, not 128`
+        );
+      }
+      const settings = parseStationSettings(oldConfig);
+      const changes = readoutChanges(settings);
+      if (changes.length > 0 && !reprogram) {
+        throw new StationNeedsChangeError(settings, changes);
+      }
+      if (changes.length === 0) {
+        this._emitState('open');
+        return { settings, changes, written: false };
+      }
+
       // Step 3: build the new config (mutate copy in place). Bit-aware writes —
       // see BaseSiStation.STATION_CONFIG_OFFSETS for the wire layout rationale.
       const newConfig = oldConfig.slice();
-      // Defensive: pad short blobs (some fakes return fewer bytes) so the
-      // offset-keyed writes don't index past the end.
-      while (newConfig.length < 128) newConfig.push(0x00);
 
       // MODE = Readout (0x05) → byte 0x71 (whole byte).
       newConfig[STATION_CONFIG_OFFSETS.MODE] = StationMode.Readout;
@@ -199,12 +231,10 @@ export class SiMainStation
         FLAG_BITS_74.HANDSHAKE;
 
       // Step 4: writeDiff — one SET_SYS_VAL per contiguous dirty range.
-      // Pad oldConfig to match.
-      const oldPadded = oldConfig.slice();
-      while (oldPadded.length < newConfig.length) oldPadded.push(0x00);
-      await this.station.writeDiff(oldPadded, newConfig);
+      await this.station.writeDiff(oldConfig, newConfig);
 
       this._emitState('open');
+      return { settings, changes, written: true };
     } catch (err) {
       this._emitState('error');
       throw err;

@@ -46,6 +46,8 @@ import { replayFixture } from './replay.ts';
 //   --once                   Read one card then exit
 //   --include-raw-pages      Include raw_pages (base64 per block) in card_read events
 //   --pretty                 Human-readable punch table instead of NDJSON
+//   --reprogram              Let readout change the station's settings when it is not
+//                            set for readout (default: write nothing, refuse it)
 //   --record <basename>      Tee NDJSON + directional wire transcript to disk.
 //                            Allowed roots: cwd OR /tmp.
 //   --replay <basename>      Drive SiMainStation against the transcript and
@@ -59,6 +61,7 @@ export interface CliOpts {
   includeRawPages: boolean;
   pretty: boolean;
   measureSiacBattery: boolean;
+  reprogram: boolean;
   record?: string;
   replay?: string;
 }
@@ -79,6 +82,10 @@ Options:
   --measure-siac-battery   Have each SIAC measure its battery before its voltage
                            is read (writes to the card; not hardware-tested).
                            Give it to --replay too for a recording made with it
+  --reprogram              Let readout change the station's settings (mode, beeps,
+                           flashes, extended protocol, handshake, autosend) when it
+                           is not set for readout. Without it nothing is written and
+                           such a station is refused, with its mode and serial shown
   --record <basename>      Tee NDJSON to <basename>.expected.json AND capture
                            a directional wire transcript ('out <hex>' / 'in <hex>'
                            lines) to <basename>.bytes.hex. Allowed roots: the
@@ -106,6 +113,7 @@ export const parseArgs = (argv: string[]): CliOpts => {
     includeRawPages: false,
     pretty: false,
     measureSiacBattery: false,
+    reprogram: false,
   };
   // Helper: pull the value for a `--flag` argument. Accepts either the
   // following positional token (`--flag value`) OR an inline `--flag=value`
@@ -146,6 +154,8 @@ export const parseArgs = (argv: string[]): CliOpts => {
       opts.pretty = true;
     } else if (a === '--measure-siac-battery') {
       opts.measureSiacBattery = true;
+    } else if (a === '--reprogram') {
+      opts.reprogram = true;
     } else if (a === '--record' || a.startsWith('--record=')) {
       const { value, consumed } = valueFor('--record', a, i);
       opts.record = value;
@@ -366,7 +376,7 @@ const main = async (): Promise<void> => {
   await transport.open();
   const baud = await readCardsAtBaud({
     transport,
-    readCards: () => station.readCards(),
+    readCards: () => station.readCards({ reprogram: opts.reprogram }),
     path: opts.device,
     baud: opts.baud,
   });

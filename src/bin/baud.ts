@@ -23,7 +23,7 @@ export const initialBaud = (baud: Baud): 38400 | 4800 => (baud === 'auto' ? 3840
 /** Runs `readCards` (the SET_MS handshake first); resolves to the rate that worked. */
 export const readCardsAtBaud = async (o: {
   transport: Pick<SerialTransport, 'setBaudRate'>;
-  readCards: () => Promise<void>;
+  readCards: () => Promise<unknown>;
   path: string;
   baud: Baud;
 }): Promise<38400 | 4800> => {

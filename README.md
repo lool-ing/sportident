@@ -37,9 +37,35 @@ station.on('error', (err: Error) => console.error(err));
 transport.on('error', (err: Error) => console.error(err));
 
 await transport.open();
-await station.readCards();
+await station.readCards(); // { reprogram: true } if it may change the station's settings
 // later: await station.close();
 ```
+
+## What the library changes on a station
+
+`readCards()` reads the station's 128-byte configuration (after SET_MS, so
+the station in the USB port, not one coupled to it) and **writes nothing
+unless you pass `{ reprogram: true }`**. It resolves to `{ settings,
+changes, written }`: `settings` is what the station was set to (`serial`,
+`code`, `mode` as the raw byte, `beeps`, `flashes`, `extendedProtocol`,
+`handshake`, `autosend`), `changes` what readout needs changed.
+
+- Already set for readout (mode 5, beeps, flashes, extended protocol and
+  handshake on, autosend off): connects, no write, `written: false`.
+- Anything else, such as a station set to finish or control: rejects with
+  `StationNeedsChangeError` (`settings`, `changes`), nothing written.
+  `await station.close()` right in the handler: the instance goes on
+  reading and ACKing cards it detects, as it does before `readCards()` is
+  called. Show `err.settings` and `err.changes`; if the operator agrees,
+  connect again and call `readCards({ reprogram: true })`.
+- `readCards({ reprogram: true })`: writes only the bytes that differ, and
+  only those settings (the other bits of bytes 0x73 and 0x74, the serial
+  number and the station code are left alone). The station then stays
+  changed; the library does not restore it.
+
+Up to 0.4.0, `readCards()` always did the last. `lool-readout` has the
+same switch, `--reprogram`; `lool-trainer` still reprograms. Changing the
+settings was tried against simulated replies only, not yet on a BSM8.
 
 `cardRead` fires once per insertion: one successful read per insertion
 within the same connected session. The station may report the same card
