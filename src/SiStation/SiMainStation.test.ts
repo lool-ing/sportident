@@ -1211,7 +1211,7 @@ describe('SiMainStation: readCards without reprogram writes nothing', () => {
     await station.close();
   });
 
-  test('a card read already started when the station is refused is not ACKed or reported', async () => {
+  test('a card detected together with the config answer of a refused station is not read, ACKed or reported', async () => {
     const fake = new FakeSerialTransport();
     setUpHandshakeRules(fake);
     // The config answer and a card detection arrive together.

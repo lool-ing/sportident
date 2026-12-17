@@ -94,7 +94,8 @@ export class SiMainStation
   private multiplexer: SiTargetMultiplexer;
   private station: BaseSiStation;
   private isClosed = false;
-  /** readCards refused the station (StationNeedsChangeError): no card handling until a later call succeeds. */
+  /** From the start of readCards until the station is approved, and after one that
+   * answered but was not approved: card detections are ignored. */
   private refused = false;
   /** The card whose read is in flight, if any. */
   private readingCard: BaseSiCard | undefined;
@@ -182,6 +183,10 @@ export class SiMainStation
   private async _readCards(reprogram: boolean): Promise<ReadoutSetup> {
     this.ackedCardNumber = undefined;
     this.unackedCard = undefined;
+    // No card handling until the station is approved: a read started during
+    // the handshake could be reported or ACKed for a station that is then refused.
+    this.refused = true;
+    let answered = false;
     this._emitState('opening');
     try {
       // Step 1: SET_MS(0x4D) — Master mode handshake.
@@ -195,6 +200,7 @@ export class SiMainStation
 
       // Step 2: read 128-byte config blob.
       const oldConfig = await this.station.readInfo();
+      answered = true;
 
       // Reading is free; a station that would need a change keeps its settings
       // unless the caller asked for the change.
@@ -207,10 +213,6 @@ export class SiMainStation
       const settings = parseStationSettings(oldConfig);
       const changes = readoutChanges(settings);
       if (changes.length > 0 && !reprogram) {
-        // A read already started for a card must not be ACKed either.
-        this.refused = true;
-        this.unackedCard = undefined;
-        this._abortRead();
         throw new StationNeedsChangeError(settings, changes);
       }
       if (changes.length === 0) {
@@ -244,6 +246,9 @@ export class SiMainStation
       this._emitState('open');
       return { settings, changes, written: true };
     } catch (err) {
+      // A station that never answered is as before; one that answered and was
+      // not approved stays blocked until a call succeeds.
+      if (!answered) this.refused = false;
       this._emitState('error');
       throw err;
     }
@@ -263,7 +268,7 @@ export class SiMainStation
 
   private _dispatchMessage(message: SiMessage): void {
     if (message.mode !== undefined) return;
-    // A station refused for readout is not read from or ACKed.
+    // A station not (yet) approved for readout is not read from or ACKed.
     if (this.refused) return;
     // SI_REM: card removed.
     if (message.command === proto.cmd.SI_REM) {
