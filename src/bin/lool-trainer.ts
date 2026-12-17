@@ -288,7 +288,8 @@ const main = async (): Promise<void> => {
   emitter.connection_changed({ state: 'open' });
   const baud = await readCardsAtBaud({
     transport,
-    readCards: () => station.readCards(),
+    // The trainer has always set the station up for readout; unchanged.
+    readCards: () => station.readCards({ reprogram: true }),
     path: opts.device,
     baud: opts.baud,
   });

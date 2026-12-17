@@ -153,7 +153,7 @@ describe('wire-format regression: real-hardware response shapes pass through end
     setUpRealWireHandshake(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // Real-wire GET_SI5 response: [STX, B1, LEN, addr_hi, addr_lo, ...128 data, CRC, CRC, ETX].
     fake.addRule(
@@ -207,7 +207,7 @@ describe('wire-format regression: real-hardware response shapes pass through end
     setUpRealWireHandshake(fake);
     const station = new SiMainStation(fake);
     await fake.open();
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     const bytesPerPage = 128;
     // Real-wire GET_SI8 response per page: [cmd, len, addr_hi, addr_lo, page_no, ...128 data, CRC, CRC, ETX]
@@ -288,7 +288,7 @@ describe('wire-format regression: real-hardware response shapes pass through end
     const station = new SiMainStation(fake);
     await fake.open();
     // We deliberately go through readCards() so the full handshake path runs.
-    await station.readCards();
+    await station.readCards({ reprogram: true });
 
     // Reconstruct the post-handshake config by replaying SET_SYS_VAL sends —
     // same technique as SiMainStation.test.ts. Each on-wire SET_SYS_VAL chunk:

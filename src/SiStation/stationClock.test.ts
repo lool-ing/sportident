@@ -396,7 +396,7 @@ describe('station clock and the readout handshake', () => {
 
     const set = setCoupledStationTime(station, SAT_PM, { sleep: noSleep });
     while (transport.sent.length === 0) await new Promise(setImmediate);
-    const handshake = station.readCards();
+    const handshake = station.readCards({ reprogram: true });
     await new Promise((resolve) => setTimeout(resolve, 50)); // readCards gets its chance
     release();
     const [t] = await Promise.all([set, handshake]);

@@ -339,7 +339,8 @@ export const replayFixture = async (
   // Drive the handshake; this consumes the leading `out`/`in` steps.
   try {
     await transport.open();
-    await station.readCards();
+    // A recording holds the writes it made; replay them as recorded.
+    await station.readCards({ reprogram: true });
   } catch (err) {
     const msg = transport.getError() ?? (err instanceof Error ? err.message : String(err));
     return { matches: false, diff: msg };
