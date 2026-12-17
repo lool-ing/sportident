@@ -107,7 +107,8 @@ test('the device closing while idle exits 3; our own shutdown keeps its code', a
     shutdown2
   );
   station2.emit('connectionChanged', 'closed');
-  await new Promise((r) => setImmediate(r));
+  void shutdown2(0); // a SIGTERM right behind it does not change the code
+  await new Promise((r) => setTimeout(r, 20));
   assert.deepStrictEqual(exits, [3]);
 });
 
@@ -130,6 +131,6 @@ test('--once: a read card exits 0, even though closing the station emits closed'
   const card = new SiCard9(si9.cardData.cardNumber as number);
   card.decodeFromStorage(si9.storageData);
   station.emit('cardRead', card);
-  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setTimeout(r, 20));
   assert.deepStrictEqual(exits, [0]);
 });

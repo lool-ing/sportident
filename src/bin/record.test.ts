@@ -78,6 +78,24 @@ describe('RecordSink — directional transcript + path validation', () => {
     assert.strictEqual(parsed[1]!.card_number, 406402);
   });
 
+  test('an event after close() does not throw and is not written to the file', async () => {
+    const basename = newBasename('late-event');
+    const lines: string[] = [];
+    const sink = new RecordSink({
+      device_path: '/dev/null',
+      recordBasename: basename,
+      allowedRoots: [cwd, TMP],
+      out: (l) => lines.push(l),
+    });
+    sink.connection_changed({ state: 'open' });
+    await sink.close();
+    sink.connection_changed({ state: 'error', error: 'late' });
+    await new Promise((r) => setTimeout(r, 20)); // a stream error would surface here
+    assert.strictEqual(lines.length, 2, 'still on stdout');
+    const file = fs.readFileSync(`${basename}.expected.json`, 'utf8').trimEnd().split('\n');
+    assert.strictEqual(file.length, 1);
+  });
+
   test('basename under /tmp accepted when /tmp in allowedRoots', async () => {
     const basename = newBasename('tmp-ok');
     const sink = new RecordSink({

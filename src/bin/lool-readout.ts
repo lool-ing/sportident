@@ -251,9 +251,7 @@ export const wireReadout = (
       });
       // The device went away while idle too. Our own shutdown closes the
       // station as well, but it has already taken its exit code (see makeShutdown).
-      // After the pending read has failed and reported (setImmediate follows its
-      // microtasks), so the recording ends with that error.
-      if (state === 'closed') setImmediate(() => void shutdown(3));
+      if (state === 'closed') void shutdown(3);
     }
   );
 
@@ -291,6 +289,9 @@ export const makeShutdown = (o: {
   const shutdown = async (c: number): Promise<void> => {
     if (code !== undefined) return;
     code = c;
+    // The code is taken at once; closing waits a tick so the error of a read
+    // that the close cut off is reported (and recorded) first.
+    await new Promise((resolve) => setImmediate(resolve));
     try {
       await o.closeStation();
     } catch {
